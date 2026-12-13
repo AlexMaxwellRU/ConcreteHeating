@@ -32,5 +32,6 @@ export async function makeDb(migrated=true,before03=null){
  if(migrated) await db.exec(read('../supabase/migrations/20261213162453_planner_operations.sql'))
  if(before03) await before03(db)
  if(migrated) await db.exec(read('../supabase/migrations/20261213183033_planner_workflows.sql'))
+ if(migrated) await db.exec(read('../supabase/migrations/20261213205221_optional_concrete_volume.sql'))
  return db
 }
