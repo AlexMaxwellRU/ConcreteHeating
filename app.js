@@ -47,10 +47,78 @@ function failure(err){
   if(err instanceof TypeError && /fetch|network/i.test(msg)) return 'Нет связи с сервером. Перед повтором обновите данные.'
   return msg
 }
+const SESSION_KEY='concrete_heating_session_v1'
+const OLD_SESSION_KEY='ch_session'
+function storedValue(kind,key){
+  try{return window[kind].getItem(key)}catch{return null}
+}
+function writeStored(kind,key,value){
+  try{
+    if(value===null)window[kind].removeItem(key)
+    else window[kind].setItem(key,value)
+    return true
+  }catch{return false}
+}
+function parseSession(raw){
+  try{
+    const value=JSON.parse(raw)
+    if(typeof value?.access_token==='string'&&typeof value.refresh_token==='string'&&
+       Number.isFinite(value.expires_at)&&typeof value.user?.id==='string')return value
+  }catch{}
+  return null
+}
+function persistentSession(){
+  return parseSession(storedValue('localStorage',SESSION_KEY))
+}
 function saveSession(value){
   session=value
-  if(value) sessionStorage.setItem('ch_session',JSON.stringify(value))
-  else sessionStorage.removeItem('ch_session')
+  if(!value){
+    writeStored('localStorage',SESSION_KEY,null)
+    writeStored('sessionStorage',OLD_SESSION_KEY,null)
+    return
+  }
+  // Store only the auth session, never the entered password or OTP.
+  const safe={access_token:value.access_token,refresh_token:value.refresh_token,
+    expires_at:value.expires_at,user:{id:value.user?.id,email:value.user?.email}}
+  const raw=JSON.stringify(safe)
+  if(writeStored('localStorage',SESSION_KEY,raw))writeStored('sessionStorage',OLD_SESSION_KEY,null)
+  else writeStored('sessionStorage',OLD_SESSION_KEY,raw)
+}
+function restoreSession(){
+  const value=persistentSession()||parseSession(storedValue('sessionStorage',OLD_SESSION_KEY))
+  if(value)saveSession(value)
+  else saveSession(null)
+  return value
+}
+function authExpired(err){
+  return [401,403].includes(err.status)||['refresh_token_not_found','refresh_token_already_used','session_not_found','session_expired','bad_jwt','user_not_found','user_banned'].includes(err.code)||
+    /invalid refresh token|refresh token not found|JWT expired/i.test(err.message)
+}
+async function refreshSession(){
+  const refresh=async()=>{
+    if(!session)throw Error('Войдите в планировщик')
+    const latest=persistentSession()
+    // Another tab may already have rotated the refresh token.
+    if(latest?.user.id===session.user?.id&&latest.refresh_token!==session.refresh_token)session=latest
+    if(session.expires_at*1000>=Date.now()+60000)return
+    const before=session
+    const fresh=await request('/auth/v1/token?grant_type=refresh_token','POST',{refresh_token:before.refresh_token})
+    if(session!==before)throw Error('Сессия изменена. Войдите заново.')
+    saveSession(fresh)
+  }
+  if(navigator.locks?.request)await navigator.locks.request(SESSION_KEY,refresh)
+  else await refresh()
+}
+async function resume(){
+  if(!session)return
+  try{
+    await load()
+    $('resume').hidden=true
+  }catch(err){
+    if(!session||authExpired(err)){leave();throw err}
+    $('resume').hidden=false
+    throw Error('Не удалось восстановить сессию. Проверьте сеть и нажмите «Повторить вход». Сессия сохранена.')
+  }
 }
 async function request(path,method='GET',body,bearer){
   const headers={apikey:key,'Content-Type':'application/json'}
@@ -58,14 +126,16 @@ async function request(path,method='GET',body,bearer){
   if(path.startsWith('/rest/')&&method!=='GET') headers.Prefer='return=representation'
   const response=await fetch(host+path,{method,headers,cache:'no-store',body:body===undefined?undefined:JSON.stringify(body)})
   const out=await response.json().catch(()=>null)
-  if(!response.ok) throw Object.assign(new Error(out?.message||out?.msg||out?.error_description||('Ошибка сервера '+response.status)),{code:out?.code||out?.error_code})
+  if(!response.ok) throw Object.assign(new Error(out?.message||out?.msg||out?.error_description||('Ошибка сервера '+response.status)),{code:out?.code||out?.error_code,status:response.status})
   return out
 }
 async function token(){
   if(!session) throw Error('Войдите в планировщик')
   if(session.expires_at*1000<Date.now()+60000){
-    if(!refreshing) refreshing=request('/auth/v1/token?grant_type=refresh_token','POST',{refresh_token:session.refresh_token})
-      .then(saveSession).finally(()=>{refreshing=null})
+    if(!refreshing) refreshing=refreshSession().catch(err=>{
+      if(authExpired(err))leave()
+      throw err
+    }).finally(()=>{refreshing=null})
     await refreshing
   }
   return session.access_token
@@ -102,6 +172,7 @@ async function load(){
   if(filters.brigade&&!get('brigades',filters.brigade))filters.brigade=''
   if(filters.section&&filters.section!=='none'&&!get('sections',filters.section))filters.section=''
   $('login').hidden=true
+  $('resume').hidden=true
   $('app').hidden=$('refresh').hidden=$('logout').hidden=false
   $('who').textContent=member.display_name+(member.is_admin?' · Администратор':'')
   $('updated').textContent='Обновлено в '+site().slice(11)+' · UTC+5'
@@ -116,6 +187,7 @@ function leave(){
   history={from:plusDays(day(),-6),to:day(),rows:[],limit:40}
   tables.forEach(t=>data[t]=[])
   $('login').hidden=false
+  $('resume').hidden=true
   $('app').hidden=$('refresh').hidden=$('logout').hidden=true
   $('view').replaceChildren()
   $('who').textContent=''
@@ -149,13 +221,15 @@ $('loginForm').onsubmit=event=>{
     saveSession(await request('/auth/v1/token?grant_type=password','POST',{email,password:values.get('password')}))
     form.reset()
     hidePasswords(form)
-    try{await load()}catch(err){leave();throw err}
+    await resume()
   })
 }
+$('resume').onclick=()=>run(resume)
 $('logout').onclick=()=>run(async()=>{
-  const token=session?.access_token
+  let access=session?.access_token
+  try{access=await token()}catch{}
   leave()
-  try{await request('/auth/v1/logout?scope=local','POST',{},token)}catch{}
+  await localLogout(access)
 })
 $('refresh').onclick=()=>run(async()=>{await load();tell('Данные обновлены')})
 $('forgot').onclick=()=>{if(!busy)recoveryForm($('loginForm').elements.login.value)}
@@ -940,8 +1014,15 @@ document.addEventListener('submit',ev=>{
   const f=ev.target
   if(f.dataset.form){ev.preventDefault();run(()=>submit(f))}
 })
-run(async()=>{
-  const stored=sessionStorage.getItem('ch_session')
-  if(stored){try{session=JSON.parse(stored);await load()}catch(err){leave();throw err}}
+window.addEventListener('storage',event=>{
+  if(event.key!==SESSION_KEY||!session)return
+  const next=parseSession(event.newValue)
+  if(!next||next.user.id!==session.user?.id){
+    // Do not continue using a previous account after logout or account switch.
+    session=null;member=null
+    window.location.reload()
+  }else if(!refreshing)session=next
 })
+window.addEventListener('online',()=>{if(session&&!member)run(resume)})
+run(async()=>{if(restoreSession())await resume()})
 if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{})
