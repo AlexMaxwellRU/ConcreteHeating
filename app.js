@@ -1,16 +1,17 @@
 import {ms,site,day,iso,plusDays,after72,dateText,fmt,textSort,live,openPour,byDay,
-        labels,changes,report,historyRows,alias,isCurrent,running,startOf,freeUnits,displayPours,pourDay} from './planner.js'
+        labels,changes,report,historyRows,alias,isCurrent,running,startOf,freeUnits,displayPours,pourDay,loginEmail,recoveryEmail,checkNewPassword,recoveryCode} from './planner.js'
 
 const host='https://xklmotmtbdsfvgrazpho.supabase.co'
 const key='sb_publishable_EJ7ruOA20py1kdVSCt_fOg_astIRq7_'
 const $=id=>document.getElementById(id)
 const e=v=>String(v??'').replace(/[&<>"']/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x]))
-const tabs={overview:'Сводка',pours:'Заливки',equipment:'ТМО',tasks:'Задания',handover:'Смена',lists:'Справочники',history:'Журнал'}
+const tabs={overview:'Сводка',pours:'Заливки',equipment:'ТМО',tasks:'Задания',handover:'Смена',lists:'Справочники',history:'Журнал',profile:'Личный кабинет'}
 const tables=['transformers','pours','allocations','shift_tasks','shift_log','brigades','sections']
 const data={}
 let session=null, member=null, refreshing=null, busy=false, tab='overview', toast, week=0, focusId=''
 const defaultFilters=()=>({order:'current',status:'',section:'',brigade:'',kind:''})
 let filters=defaultFilters(), taskPour='', clearTicket=null, extraFilters=false
+let recovery=null
 let history={from:plusDays(day(),-6),to:day(),rows:[],limit:40}
 const get=(table,id)=>data[table]?.find(r=>String(r.id)===String(id))
 const current=p=>data.allocations.filter(a=>a.pour_id===p.id && live(a))
@@ -38,7 +39,10 @@ function failure(err){
   if(err.code==='23505') return 'Такой номер или название уже есть в списке.'
   if(err.code==='23503') return 'Запись используется. Сначала измените связанные карточки.'
   if(err.code==='23514') return 'Проверьте введённые значения и порядок дат.'
-  if(/Invalid login credentials/.test(msg)) return 'Проверьте логин или почту и пароль.'
+  if(err.code==='invalid_credentials'||/Invalid login credentials/i.test(msg)) return 'Проверьте логин или почту и пароль.'
+  if(err.code==='otp_expired'||/token has expired|invalid.*otp|expired.*token/i.test(msg))return 'Код неверный или истёк. Запросите новый.'
+  if(err.code==='over_email_send_rate_limit'||err.code==='over_request_rate_limit')return 'Слишком много запросов. Повторите позднее.'
+  if(err.code==='same_password')return 'Новый пароль должен отличаться от прежнего.'
   if(/invalid refresh|refresh token|JWT expired/i.test(msg)) return 'Сессия истекла. Войдите заново.'
   if(err instanceof TypeError && /fetch|network/i.test(msg)) return 'Нет связи с сервером. Перед повтором обновите данные.'
   return msg
@@ -54,7 +58,7 @@ async function request(path,method='GET',body,bearer){
   if(path.startsWith('/rest/')&&method!=='GET') headers.Prefer='return=representation'
   const response=await fetch(host+path,{method,headers,cache:'no-store',body:body===undefined?undefined:JSON.stringify(body)})
   const out=await response.json().catch(()=>null)
-  if(!response.ok) throw Object.assign(new Error(out?.message||out?.msg||out?.error_description||('Ошибка сервера '+response.status)),{code:out?.code})
+  if(!response.ok) throw Object.assign(new Error(out?.message||out?.msg||out?.error_description||('Ошибка сервера '+response.status)),{code:out?.code||out?.error_code})
   return out
 }
 async function token(){
@@ -141,10 +145,10 @@ $('loginForm').onsubmit=event=>{
   event.preventDefault()
   const form=event.currentTarget, values=new FormData(form)
   run(async()=>{
-    const login=values.get('login').trim()
-    const email=login.includes('@')?login:alias(login)
+    const email=loginEmail(values.get('login'))
     saveSession(await request('/auth/v1/token?grant_type=password','POST',{email,password:values.get('password')}))
     form.reset()
+    hidePasswords(form)
     try{await load()}catch(err){leave();throw err}
   })
 }
@@ -154,6 +158,62 @@ $('logout').onclick=()=>run(async()=>{
   try{await request('/auth/v1/logout?scope=local','POST',{},token)}catch{}
 })
 $('refresh').onclick=()=>run(async()=>{await load();tell('Данные обновлены')})
+$('forgot').onclick=()=>{if(!busy)recoveryForm($('loginForm').elements.login.value)}
+function hidePasswords(root){
+  for(const b of root.querySelectorAll('[data-password-toggle]')){
+    const input=b.parentElement.querySelector('input')
+    input.type='password';b.setAttribute('aria-pressed','false')
+    b.setAttribute('aria-label','Показать пароль');b.title='Показать пароль'
+  }
+}
+function togglePassword(b){
+  const input=b.parentElement.querySelector('input')
+  if(!input)return
+  const visible=input.type==='password'
+  input.type=visible?'text':'password'
+  b.setAttribute('aria-pressed',String(visible))
+  b.setAttribute('aria-label',visible?'Скрыть пароль':'Показать пароль')
+  b.title=visible?'Скрыть пароль':'Показать пароль'
+}
+async function localLogout(access){
+  if(access)try{await request('/auth/v1/logout?scope=local','POST',{},access)}catch{}
+}
+function dropRecovery(){
+  const access=recovery?.access
+  recovery=null
+  if(access)void localLogout(access)
+}
+function recoveryForm(prefill=''){
+  dropRecovery()
+  const email=String(prefill).includes('@')&&!String(prefill).toLowerCase().endsWith('.invalid')?prefill.trim():''
+  show('Восстановление пароля',form('recovery-send','',
+    note('Для аккаунта с настоящей почтой. Если вам выдали только логин, обратитесь к администратору.')+
+    field('Электронная почта','email',email,'required autocomplete="email" autocapitalize="off" spellcheck="false"','email'),
+    'Получить код'))
+}
+function codeForm(){
+  show('Введите код из письма',form('recovery-verify','',
+    note('Если адрес зарегистрирован, на него отправлен одноразовый код. Проверьте также папку «Спам».')+
+    field('Код (6 цифр)','code','','required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"')+
+    btn('recovery-again','Запросить новый код','','quiet'),'Подтвердить'))
+}
+function newPasswordFields(){
+  return field('Новый пароль','password','','required minlength="8" maxlength="72" autocomplete="new-password"','password')+
+    field('Повторите пароль','repeat','','required minlength="8" maxlength="72" autocomplete="new-password"','password')
+}
+function profile(){
+  const email=session?.user?.email||''
+  const internal=email.endsWith('@shift.planner.invalid')
+  return heading('Личный кабинет')+'<section class="panel stack"><h3>'+e(member.display_name)+'</h3>'+
+    note((member.is_admin?'Администратор':'Электрик')+(internal?' · Вход по служебному логину':email?' · '+email:''))+
+    btn('password-change','Сменить пароль','','primary')+'</section>'
+}
+function changePasswordForm(){
+  show('Смена пароля',form('password-change','',
+    field('Текущий пароль','current','','required autocomplete="current-password"','password')+
+    newPasswordFields()+note('После смены пароля войдите заново с новым паролем.'),
+    'Сменить пароль'))
+}
 
 const btn=(a,label,id='',cls='')=>`<button type="button" class="${cls}" data-act="${a}" data-id="${e(id)}">${e(label)}</button>`
 const del=(table,id)=>btn('delete-'+table,'Удалить',id,'danger')
@@ -163,7 +223,10 @@ const empty=t=>`<p class="empty">${e(t)}</p>`
 const heading=(name,action,label)=>`<div class="sectionHead bar"><h2>${name}</h2>${action?btn(action,'＋ '+label,'','primary'):''}</div>`
 const options=(pairs,v)=>pairs.map(([value,text])=>`<option value="${e(value)}" ${String(value)===String(v)?'selected':''}>${e(text)}</option>`).join('')
 const pick=(label,name,items,v,attr='')=>`<label>${label}<select name="${name}" ${attr}>${options(items.map(x=>typeof x==='string'?[x,labels[x]]:x),v)}</select></label>`
-const field=(label,name,v='',attrs='',type='text')=>`<label>${label}<input type="${type}" name="${name}" value="${e(v)}" ${attrs}></label>`
+const field=(label,name,v='',attrs='',type='text')=>{
+  const input=`<input type="${type}" name="${name}" value="${e(v)}" ${attrs}>`
+  return `<label>${label}${type==='password'?'<span class="passwordField">'+input+'<button type="button" class="passwordToggle" data-password-toggle aria-label="Показать пароль" aria-pressed="false" title="Показать пароль">👁</button></span>':input}</label>`
+}
 const memo=(v='',name='notes',title='Примечание')=>`<label>${title}<textarea name="${name}" ${name==='message'?'required maxlength="4000"':''}>${e(v)}</textarea></label>`
 const pair=(title,key,local='',optional=false)=>{
   const [date='',time='']=local.split('T')
@@ -181,12 +244,13 @@ function show(title,content){
   $('modal').scrollTop=0
 }
 function close(){
+  dropRecovery()
   clearTicket=null
   $('modal').close()
   $('contents').replaceChildren()
 }
 $('close').onclick=()=>{if(!busy)close()}
-$('modal').oncancel=ev=>{if(busy)ev.preventDefault();else clearTicket=null}
+$('modal').oncancel=ev=>{if(busy)ev.preventDefault();else{clearTicket=null;dropRecovery()}}
 $('modal').onclose=()=>$('contents').replaceChildren()
 function form(type,id,body,save='Сохранить',remove='',style='primary'){
   return `<form data-form="${type}" data-id="${e(id)}">${body}
@@ -195,7 +259,7 @@ function form(type,id,body,save='Сохранить',remove='',style='primary'){
 function render(){
   if(!member) return
   $('nav').innerHTML=Object.entries(tabs).map(([v,t])=>`<button data-tab="${v}" ${tab===v?'aria-current="page"':''}>${t}</button>`).join('')
-  $('view').innerHTML=({overview,pours,equipment,tasks,handover,lists,history:audit}[tab])()
+  $('view').innerHTML=({overview,pours,equipment,tasks,handover,lists,history:audit,profile}[tab])()
   if(focusId){$(focusId)?.scrollIntoView({block:'center'});focusId=''}
 }
 function taskMark(p,compact=false){
@@ -631,6 +695,8 @@ async function click(a,id){
   const p=get('pours',id)
   switch(a){
     case 'close':return close()
+    case 'recovery-again':return recoveryForm(recovery?.email)
+    case 'password-change':return changePasswordForm()
     case 'prev':week--;return render()
     case 'next':week++;return render()
     case 'today':week=0;return render()
@@ -689,6 +755,7 @@ $('view').addEventListener('change',ev=>{
 document.addEventListener('click',ev=>{
   const b=ev.target.closest('button')
   if(!b||busy)return
+  if(b.hasAttribute('data-password-toggle')){togglePassword(b);return}
   const {tab:selected,act,id}=b.dataset
   if(selected)run(async()=>{
     if(selected==='history')await readHistory(history.from,history.to)
@@ -714,6 +781,46 @@ async function submit(f){
   const p=get('pours',id)
   const when=key=>timestamp(f,key)
   switch(type){
+    case 'recovery-send':{
+      const email=recoveryEmail(d.email)
+      await request('/auth/v1/recover','POST',{email})
+      recovery={email}
+      return codeForm()
+    }
+    case 'recovery-verify':{
+      if(!recovery?.email)throw Error('Сначала запросите код.')
+      const verified=await request('/auth/v1/verify','POST',{email:recovery.email,token:recoveryCode(d.code),type:'recovery'})
+      if(!verified?.access_token||!verified?.user?.id)throw Error('Сервер не подтвердил код.')
+      recovery.access=verified.access_token
+      return show('Новый пароль',form('recovery-update','',newPasswordFields(),'Сохранить пароль'))
+    }
+    case 'recovery-update':{
+      if(!recovery?.access)throw Error('Сначала подтвердите код.')
+      const password=checkNewPassword(d.password,d.repeat)
+      await request('/auth/v1/user','PUT',{password},recovery.access)
+      close()
+      $('loginForm').reset()
+      hidePasswords($('loginForm'))
+      return tell('Пароль изменён. Войдите с новым паролем.')
+    }
+    case 'password-change':{
+      if(!member||!session?.user?.email)throw Error('Войдите заново.')
+      const password=checkNewPassword(d.password,d.repeat)
+      if(password===d.current)throw Error('Новый пароль должен отличаться от прежнего.')
+      const fresh=await request('/auth/v1/token?grant_type=password','POST',{email:session.user.email,password:d.current})
+      if(!fresh?.access_token||fresh.user?.id!==member.user_id){
+        await localLogout(fresh?.access_token)
+        throw Error('Не удалось подтвердить текущую учётную запись.')
+      }
+      try{await request('/auth/v1/user','PUT',{password},fresh.access_token)}
+      finally{await localLogout(fresh.access_token)}
+      const previous=session?.access_token
+      leave()
+      await localLogout(previous)
+      $('loginForm').reset()
+      hidePasswords($('loginForm'))
+      return tell('Пароль изменён. Войдите с новым паролем.')
+    }
     case 'clear-preview':
       if(!member.is_admin)throw Error('Недостаточно прав')
       return confirmClear(await rpc('request_planner_clear'))

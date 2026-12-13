@@ -1,0 +1,17 @@
+import assert from 'node:assert/strict'
+import {loginEmail, alias, recoveryEmail, recoveryCode, checkNewPassword} from '../planner.js'
+assert.equal(loginEmail('  ADMIN@Example.com  '),'admin@example.com')
+assert.equal(loginEmail('  Иван  '),alias('иван'))
+assert.equal(loginEmail('Shift_1'),alias('shift_1'))
+assert.throws(()=>loginEmail('x'))
+assert.equal(recoveryEmail(' Admin@Example.com '),'admin@example.com')
+assert.throws(()=>recoveryEmail(alias('Иван')))
+assert.throws(()=>recoveryEmail('shift'))
+assert.equal(recoveryCode('012345'),'012345')
+assert.throws(()=>recoveryCode('12345'))
+assert.throws(()=>recoveryCode('12345a'))
+assert.equal(checkNewPassword('password123','password123'),'password123')
+assert.throws(()=>checkNewPassword('123','123'))
+assert.throws(()=>checkNewPassword('password123','different'))
+assert.throws(()=>checkNewPassword('я'.repeat(37),'я'.repeat(37)))
+console.log('Auth validation OK')

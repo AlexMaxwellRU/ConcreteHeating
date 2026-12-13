@@ -199,3 +199,5 @@ button:disabled:hover{background:#eee}
  #pourFilters summary span{display:none}
 }
 
+
+.passwordField{display:flex;align-items:stretch;gap:6px;min-width:0}.passwordField input{flex:1;min-width:0}.passwordToggle{flex:0 0 46px;min-height:46px;padding:4px;font-size:19px;line-height:1}.passwordToggle[aria-pressed=true]{background:#e8eff7;border-color:var(--blue)}

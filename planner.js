@@ -103,6 +103,28 @@ export function alias(name){
   return 'u'+hex+'@shift.planner.invalid'
 }
 
+export function loginEmail(value){
+  const login=String(value??'').trim().toLowerCase()
+  return login.includes('@')?login:alias(login)
+}
+export function recoveryEmail(value){
+  const email=String(value??'').trim().toLowerCase()
+  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||email.endsWith('.invalid'))
+    throw Error('Укажите настоящую электронную почту. Для служебного логина обратитесь к администратору.')
+  return email
+}
+export function checkNewPassword(password,repeat){
+  if(typeof password!=='string'||password.length<8||password.length>72||new TextEncoder().encode(password).length>72)
+    throw Error('Пароль должен содержать не менее 8 символов и не более 72 байт.')
+  if(password!==repeat)throw Error('Пароли не совпадают.')
+  return password
+}
+export function recoveryCode(value){
+  const code=String(value??'').trim()
+  if(!/^\d{6}$/.test(code))throw Error('Введите 6 цифр из письма.')
+  return code
+}
+
 // Planning groups are also used by the schedule, filters and equipment picker.
 export const planned=p=>['planned','preparing','ready'].includes(p.stage)
 export const running=p=>p.stage==='heating'||p.stage==='paused'
