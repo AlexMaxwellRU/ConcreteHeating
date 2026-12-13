@@ -93,4 +93,10 @@ export async function handle(req:Request):Promise<Response>{
     return result(400,'Неизвестная операция')
   }catch{ return result(502,'Не удалось выполнить запрос на сервере. Проверьте связь и состояние операции.') }
 }
+// Diagnostic for project operators. Never record keys, addresses or request content.
+console.info('Planner configuration: ' + JSON.stringify({
+  mailConfigured: Boolean(env('RESEND_API_KEY')),
+  adminConfigured: Boolean(keyOf('SUPABASE_SECRET_KEYS','SUPABASE_SERVICE_ROLE_KEY')),
+  authConfigured: Boolean(keyOf('SUPABASE_PUBLISHABLE_KEYS','SUPABASE_ANON_KEY'))
+}))
 Deno.serve(handle)
