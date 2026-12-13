@@ -1,5 +1,5 @@
 import {ms,site,day,iso,plusDays,after72,dateText,fmt,textSort,live,openPour,byDay,
-        labels,changes,report,historyRows,alias} from './planner.js'
+        labels,changes,report,historyRows,alias,isCurrent,running,startOf,freeUnits,displayPours,pourDay} from './planner.js'
 
 const host='https://xklmotmtbdsfvgrazpho.supabase.co'
 const key='sb_publishable_EJ7ruOA20py1kdVSCt_fOg_astIRq7_'
@@ -9,6 +9,8 @@ const tabs={overview:'Сводка',pours:'Заливки',equipment:'ТМО',ta
 const tables=['transformers','pours','allocations','shift_tasks','shift_log','brigades','sections']
 const data={}
 let session=null, member=null, refreshing=null, busy=false, tab='overview', toast, week=0, focusId=''
+const defaultFilters=()=>({order:'current',status:'',section:'',brigade:'',kind:''})
+let filters=defaultFilters(), taskPour='', clearTicket=null, extraFilters=false
 let history={from:plusDays(day(),-6),to:day(),rows:[],limit:40}
 const get=(table,id)=>data[table]?.find(r=>String(r.id)===String(id))
 const current=p=>data.allocations.filter(a=>a.pour_id===p.id && live(a))
@@ -65,6 +67,7 @@ async function token(){
   return session.access_token
 }
 async function api(path,method,body){return request('/rest/v1/'+path,method,body,await token())}
+async function rpc(name,args={}){return api('rpc/'+name,'POST',args)}
 async function admin(body){return request('/functions/v1/planner-admin','POST',body,await token())}
 async function write(table,id,payload,filter=''){
   const method=payload===null?'DELETE':id?'PATCH':'POST'
@@ -92,6 +95,8 @@ async function load(){
   if(tab==='history') await readHistory(history.from,history.to)
   member=profile[0]
   tables.forEach((name,i)=>data[name]=rows[i])
+  if(filters.brigade&&!get('brigades',filters.brigade))filters.brigade=''
+  if(filters.section&&filters.section!=='none'&&!get('sections',filters.section))filters.section=''
   $('login').hidden=true
   $('app').hidden=$('refresh').hidden=$('logout').hidden=false
   $('who').textContent=member.display_name+(member.is_admin?' · Администратор':'')
@@ -103,6 +108,7 @@ function leave(){
   member=null
   tab='overview'
   week=0
+  filters=defaultFilters();taskPour='';clearTicket=null;extraFilters=false
   history={from:plusDays(day(),-6),to:day(),rows:[],limit:40}
   tables.forEach(t=>data[t]=[])
   $('login').hidden=false
@@ -151,7 +157,7 @@ $('refresh').onclick=()=>run(async()=>{await load();tell('Данные обно�
 
 const btn=(a,label,id='',cls='')=>`<button type="button" class="${cls}" data-act="${a}" data-id="${e(id)}">${e(label)}</button>`
 const del=(table,id)=>btn('delete-'+table,'Удалить',id,'danger')
-const pill=(state)=>`<span class="pill ${['heating','active'].includes(state)?'hot':['finished','available','released'].includes(state)?'ok':['retired','cancelled','offsite'].includes(state)?'gray':''}">${e(labels[state])}</span>`
+const pill=(state)=>`<span class="pill ${state==='paused'?'pause':['heating','active'].includes(state)?'hot':['finished','available','released'].includes(state)?'ok':['retired','cancelled','offsite'].includes(state)?'gray':''}">${e(labels[state])}</span>`
 const note=s=>s?`<p class="muted spaced pre">${e(s)}</p>`:''
 const empty=t=>`<p class="empty">${e(t)}</p>`
 const heading=(name,action,label)=>`<div class="sectionHead bar"><h2>${name}</h2>${action?btn(action,'＋ '+label,'','primary'):''}</div>`
@@ -175,11 +181,12 @@ function show(title,content){
   $('modal').scrollTop=0
 }
 function close(){
+  clearTicket=null
   $('modal').close()
   $('contents').replaceChildren()
 }
 $('close').onclick=()=>{if(!busy)close()}
-$('modal').oncancel=ev=>{if(busy)ev.preventDefault()}
+$('modal').oncancel=ev=>{if(busy)ev.preventDefault();else clearTicket=null}
 $('modal').onclose=()=>$('contents').replaceChildren()
 function form(type,id,body,save='Сохранить',remove='',style='primary'){
   return `<form data-form="${type}" data-id="${e(id)}">${body}
@@ -191,9 +198,21 @@ function render(){
   $('view').innerHTML=({overview,pours,equipment,tasks,handover,lists,history:audit}[tab])()
   if(focusId){$(focusId)?.scrollIntoView({block:'center'});focusId=''}
 }
-function stageButton(p){
-  if(!openPour(p)) return ''
-  return p.stage==='heating'?btn('finish','Завершить прогрев',p.id):btn('start','Начать прогрев',p.id,'heat')
+function taskMark(p,compact=false){
+  const list=data.shift_tasks.filter(t=>t.pour_id===p.id)
+  const done=list.filter(t=>t.done).length
+  const cls=!list.length?'neutral':done===list.length?'ok':'pending'
+  const msg=!list.length?'Заданий нет':done===list.length?'Все задания выполнены':'Выполнены не все задания!'
+  if(compact)return `<button type="button" class="task-dot ${cls}" data-act="pour-tasks" data-id="${p.id}" title="${msg}" aria-label="Задания заливки № ${e(p.pour_no)}. ${msg}">${!list.length?'–':done===list.length?'✓':'!'}</button>`
+  return `<button type="button" class="task-mark ${cls}" data-act="pour-tasks" data-id="${p.id}">
+    <span>${msg}</span><b>${list.length?done+'/'+list.length+' · ':''}Задания →</b></button>`
+}
+const shortage=p=>Math.max(0,Math.max(1,p.required_tmo)-current(p).length)
+function stageButton(p,full=false){
+  if(!openPour(p))return ''
+  if(running(p))return btn('finish','Завершить прогрев',p.id)+(full?btn('undo-start','Отменить старт',p.id):'')
+  if(shortage(p)||!p.required_tmo)return `<button type="button" disabled title="Сначала назначьте необходимое количество ТМО">Начать прогрев</button>`
+  return btn('start','Начать прогрев',p.id,'heat')
 }
 function summary(p){
   return `<div class="summary line">
@@ -204,7 +223,7 @@ function summary(p){
     <div class="actions">${btn('open','Карточка',p.id)}${stageButton(p)}</div>
   </div>
   <div class="muted">Бетонирование ${fmt(p.planned_pour)}${p.concrete_end?' — '+fmt(p.concrete_end):''} ·
-  ${p.heating_started_at?'Прогрев с ':'План прогрева '}${fmt(p.heating_started_at||p.planned_start)} — ${fmt(p.heating_ended_at||p.planned_release)}</div>`
+  ${p.heating_started_at?'Прогрев с ':'План прогрева '}${fmt(p.heating_started_at||p.planned_start)} — ${fmt(p.heating_ended_at||p.planned_release)}</div>${taskMark(p)}`
 }
 function overview(){
   const units=data.transformers.filter(t=>t.status!=='retired')
@@ -213,24 +232,39 @@ function overview(){
   const reserved=new Set(data.allocations.filter(a=>a.state==='reserved'&&ms(a.reserved_from)<=now&&ms(a.reserved_to)>now&&!hot.has(a.transformer_id)).map(a=>a.transformer_id))
   const unavailable=units.filter(t=>t.status!=='available').length
   const free=units.length-unavailable-hot.size-reserved.size
-  const plans=pourList().filter(openPour)
-  const alerts=plans.filter(p=>current(p).length<p.required_tmo)
-    .map(p=>`Заливка № ${p.pour_no} · не назначено ТМО — ${p.required_tmo-current(p).length}`)
+  const plans=pourList().filter(isCurrent)
+  const paused=data.pours.filter(p=>p.stage==='paused')
+  const alerts=plans.filter(p=>shortage(p)>0||p.required_tmo<1)
+    .map(p=>`Заливка № ${p.pour_no} · ${p.required_tmo<1?'уточните потребность в ТМО':'не назначено ТМО — '+shortage(p)}`)
   for(const a of active) if(ms(a.reserved_to)<=now) alerts.push(`ТМО № ${code(a)} · плановый срок истёк, не освобождён`)
   const metrics=[['Свободно сейчас',free,'green'],['В работе',hot.size,'red'],['В резерве сейчас',reserved.size,'blue'],['Недоступно',unavailable,'']]
   return `<div class="bar sectionHead"><h2>Парк ТМО · ${units.length}</h2>${btn('pour','＋ Заливка','','primary')}</div>
     <div class="stats panel">${metrics.map(([k,n,c])=>`<div><div class="muted">${k}</div><div class="value ${c}">${n}</div></div>`).join('')}</div>
     ${alerts.length?`<div class="panel alert">${alerts.map(e).join('<br>')}</div>`:''}
+    ${paused.length?`<section class="panel paused"><h2>Приостановлены · ${paused.length}</h2><div class="list">
+      ${paused.map(p=>summary(p)+`<div class="bar spaced"><b>Не хватает ТМО · ${shortage(p)}</b>${btn('allocate','Назначить замену',p.id,'primary')}</div>`).join('')}</div></section>`:''}
     <section class="panel"><div class="bar"><h2>План заливок</h2><span class="muted">${plans.length} в списке</span></div>
     <div class="list">${plans.map(summary).join('')||empty('Нет открытых заливок')}</div></section>${timeline(units,now)}`
 }
 function timeline(units,now){
   const today=day(now), days=Array.from({length:7},(_,i)=>plusDays(today,week*7+i))
-  return `<section class="panel">
-    <div class="bar wrap-small"><h2>Занятость ТМО</h2>
-      <div class="actions">${btn('prev','← 7 дн.')}${btn('today','Сегодня')}${btn('next','7 дн. →')}</div></div>
+  const head=days.map(d=>`<th class="${d===today?'today':''}">${dateText(d).slice(0,5)}</th>`).join('')
+  const allPours=pourList()
+  const dates=`<div class="actions">${btn('prev','← 7 дн.') }${btn('today','Сегодня')}${btn('next','7 дн. →')}</div>`
+  return `<section class="panel" id="schedule">
+    <div class="bar wrap-small"><h2>Все заливки · ${allPours.length}</h2>${dates}</div>
+    <div class="legend"><span class="booked">План</span><span class="hot">Активна</span><span class="pause">Пауза</span><span class="past">Завершена</span><span class="out">Отменена</span></div>
+    ${allPours.length?`<div class="scroll"><table class="pour-days"><thead><tr><th>№</th>${head}</tr></thead>
+      <tbody>${allPours.map(p=>`<tr><th scope="row">${btn('locate',p.pour_no,p.id,'date-link')}${taskMark(p,true)}</th>${days.map(d=>{
+        const state=pourDay(p,d,now)
+        return `<td class="${state}" title="${e(title(p))} · ${labels[p.stage]}">${state?'<span class="day-mark" aria-label="'+labels[p.stage]+'"></span>':'·'}</td>`
+      }).join('')}</tr>`).join('')}</tbody></table></div>
+      <p class="muted spaced">Номер открывает неделю начала заливки, значок рядом — её задания. Показаны и заливки без ТМО.</p>`:empty('Заливок пока нет')}
+    </section>
+    <section class="panel" id="equipment-schedule">
+    <div class="bar wrap-small"><h2>Занятость ТМО</h2>${dates}</div>
     <div class="legend"><span class="booked">Резерв</span><span class="hot">В работе</span><span class="past">Освобождён</span><span class="out">Недоступен</span></div>
-    <div class="scroll"><table><thead><tr><th>ТМО</th>${days.map(d=>`<th class="${d===today?'today':''}">${dateText(d).slice(0,5)}</th>`).join('')}</tr></thead>
+    <div class="scroll"><table><thead><tr><th>ТМО</th>${head}</tr></thead>
     <tbody>${sorted(units).map(t=>{
       const list=data.allocations.filter(a=>a.transformer_id===t.id)
       return `<tr><th scope="row">${e(t.code)}</th>${days.map(d=>{
@@ -245,16 +279,38 @@ function timeline(units,now){
 }
 
 function allocation(a){
-  const button=a.state==='reserved'?btn('activate','Задействовать',a.id)+btn('cancel','Отменить резерв',a.id):
-    a.state==='active'?btn('release','Освободить',a.id):del('allocations',a.id)
+  const button=a.state==='reserved'?btn('cancel','Отменить резерв',a.id):
+    a.state==='active'?btn('withdraw','Вывести / заменить',a.id):del('allocations',a.id)
   return `<div class="line"><div class="bar wrap-small">
     <div><b>ТМО ${e(code(a))}</b> ${pill(a.state)}
     <p class="muted">Резерв ${fmt(a.reserved_from)} — ${fmt(a.reserved_to)}</p>
-    ${a.started_at?`<p class="muted">Факт с ${fmt(a.started_at)}${a.released_at?' до '+fmt(a.released_at):''}</p>`:''}</div>
+    ${a.started_at?`<p class="muted">Факт с ${fmt(a.started_at)}${a.released_at?' до '+fmt(a.released_at):''}</p>`:''}${note(a.release_reason)}</div>
     <div class="actions">${button}</div></div></div>`
 }
+function filterPanel(total){
+  const count=[filters.section,filters.brigade,filters.kind].filter(Boolean).length
+  const ordering=[['current','Сначала текущие'],['planned','Сначала планируемые'],['active','Сначала активные'],
+    ['numUp','Номер ↑'],['numDown','Номер ↓'],['dateUp','Дата ↑'],['dateDown','Дата ↓']]
+  const states=[['','Все заливки'],['current','Текущие'],['heating','Активные'],['planned','Планируемые'],
+    ['paused','Приостановленные'],['finished','Завершённые'],['cancelled','Отменённые']]
+  return `<div class="panel stack" id="pourFilters">
+    <div class="grid">
+      ${pick('Сортировка','order',ordering,filters.order)}
+      ${pick('Статус','status',states,filters.status)}
+    </div>
+    <details id="moreFilters" ${extraFilters?'open':''}><summary>Фильтры${count?' · '+count:''} <span class="muted">Блок-секция, бригада, конструкция</span></summary>
+      <div class="grid triple">
+        ${pick('Блок-секция','section',[['','Все'],['none','Не указана'],...listOptions('sections')],filters.section)}
+        ${pick('Бригада','brigade',[['','Все'],...listOptions('brigades')],filters.brigade)}
+        ${pick('Конструкция','kind',[['','Все'],'pylon','column','slab','wall','other'],filters.kind)}
+      </div>
+    </details>
+    <div class="bar"><span class="muted">Показано ${total} из ${data.pours.length}</span>${btn('reset-filters','Сбросить фильтры','','quiet')}</div>
+  </div>`
+}
 function pours(){
-  return heading('Заливки','pour','Заливка')+(pourList().map(p=>{
+  const items=displayPours(data.pours,filters)
+  return heading('Заливки','pour','Заливка')+filterPanel(items.length)+(items.map(p=>{
     const list=data.allocations.filter(a=>a.pour_id===p.id).sort((a,b)=>textSort(code(a),code(b)))
     const past=list.filter(a=>!live(a))
     return `<article class="panel" id="pour-${p.id}">
@@ -267,12 +323,14 @@ function pours(){
          ${p.heating_started_at?`<p class="muted">Начало по плану ${fmt(p.planned_start)}${!p.heating_ended_at?' · окончание плановое':''}</p>`:''}
         </div></div>
       ${note(p.notes)}
-      <div class="actions spaced grow">${stageButton(p)}${btn('pour','Изменить',p.id)}${del('pours',p.id)}</div>
-      <div class="block bar spaced"><h3>ТМО ${e(assigned(p))}</h3>${openPour(p)?btn('allocate','＋ Назначить ТМО',p.id,'primary'):''}</div>
+      ${taskMark(p)}
+      ${openPour(p)&&(shortage(p)>0||p.required_tmo<1)?`<p class="alert spaced">${p.stage==='paused'?'Прогрев приостановлен. ':''}${!p.required_tmo?'Укажите потребность в ТМО.':`Назначено ТМО ${current(p).length} из ${p.required_tmo}. Не хватает ${shortage(p)}.`}</p>`:''}
+      <div class="actions spaced grow">${stageButton(p,true)}${btn('pour','Изменить',p.id)}${del('pours',p.id)}</div>
+      <div class="block bar spaced"><h3>ТМО ${e(assigned(p))}</h3>${openPour(p)?btn('allocate',p.stage==='paused'?'Назначить замену':'＋ Назначить ТМО',p.id,'primary'):''}</div>
       <div class="spaced">${list.filter(live).map(allocation).join('')}</div>
       ${past.length?`<details><summary>История назначений · ${past.length}</summary>${past.map(allocation).join('')}</details>`:''}
     </article>`
-  }).join('')||empty('Добавьте первую заливку'))
+  }).join('')||empty(data.pours.length?'По выбранным условиям заливок нет.':'Добавьте первую заливку'))
 }
 function proposeNumber(){
   const numbers=data.pours.map(x=>x.pour_no).filter(v=>/^\d{1,9}$/.test(v)).map(Number)
@@ -281,7 +339,7 @@ function proposeNumber(){
 function pourForm(p){
   const id=p?.id, start=p?site(p.planned_pour):defaultStart()
   const plan=p?site(p.planned_start):start, end=p?site(p.planned_release):after72(plan)
-  const frozen=p&&['heating','finished'].includes(p.stage)
+  const frozen=p&&(running(p)||p.stage==='finished')
   if(!data.brigades.length){show('Бригады',`<p>Сначала добавьте бригаду.</p>${btn('brigades','Добавить бригаду','','primary')}`);return}
   show(id?'Изменить заливку № '+p.pour_no:'Новая заливка',form('pour',id,`
     <div class="grid">
@@ -296,7 +354,7 @@ function pourForm(p){
     <div class="grid triple">
       ${field('Объём, м³','volume',p?.volume,'required min="0.01" step="0.01" inputmode="decimal"','number')}
       ${field('ХК, шт.','cold_ends',p?.cold_ends,'required min="0" inputmode="numeric"','number')}
-      ${field('Нужно ТМО','required_tmo',p?.required_tmo,'required min="0" inputmode="numeric"','number')}
+      ${field('Нужно ТМО','required_tmo',p?.required_tmo??1,'required min="1" inputmode="numeric"','number')}
     </div>
     <fieldset><legend>Бетонирование</legend><div class="grid times">
       ${pair('Начало бетонирования','planned_pour',start)}
@@ -307,7 +365,7 @@ function pourForm(p){
       ${pair('Окончание прогрева','planned_release',end)}
     </div><div class="actions spaced">${btn('plus72','Окончание через 72 ч','','quiet')}
       ${!frozen?btn('after-concrete','Начало после бетонирования','','quiet'):''}</div>
-      ${id&&current(p).length?note('Резервы по плану сдвинутся вместе с датами заливки.'):''}
+      ${id&&current(p).length?note('Все ТМО резервируются на весь период заливки. Изменение дат сдвинет резервы.'):''}
     </fieldset>
     ${id&&!frozen?pick('Этап','stage',['planned','preparing','ready','cancelled'],p.stage):''}
     ${memo(p?.notes)}
@@ -337,6 +395,7 @@ $('contents').addEventListener('input',ev=>{
   const f=ev.target.form
   if(!f) return
   const name=ev.target.name
+  if(name==='phrase') f.querySelector('.submit button.danger').disabled=ev.target.value.trim()!=='ОЧИСТИТЬ'
   if(name==='section_id'){
     const add=ev.target.value==='add'
     $('newSection').hidden=!add
@@ -359,23 +418,52 @@ $('contents').addEventListener('input',ev=>{
 })
 function heatForm(p,finish){
   const now=site()
-  const warning=current(p).length<p.required_tmo?`<p class="alert">Назначено ТМО ${current(p).length} из ${p.required_tmo}. Проверьте фактический состав.</p>`:''
+  if(!finish&&(shortage(p)||!p.required_tmo))throw Error('Для запуска необходимо назначить все требуемые ТМО.')
   const footer=finish?'Активные ТМО будут освобождены, оставшиеся резервы отменены.':'Резервы этой заливки перейдут в работу. Отметьте фактическое время. Это запись в журнале, без управления оборудованием.'
   show((finish?'Завершить':'Начать')+' прогрев',form(finish?'finish':'start',p.id,`
     <div><h3>${e(title(p))}</h3><p>ТМО ${e(assigned(p))} · ${e(ref('brigades',p.brigade))}</p></div>
-    ${finish?pair('Фактическое окончание','heating_ended_at',now):warning+pair('Фактическое начало','heating_started_at',now)+
+    ${finish?pair('Фактическое окончание','heating_ended_at',now):pair('Фактическое начало','heating_started_at',now)+
        pair('Плановое окончание','planned_release',after72(now))+btn('plus72','Окончание через 72 ч','','quiet')}
     <p class="muted">${footer}</p>`,finish?'Завершить прогрев':'Подтвердить начало','','heat'))
 }
-function allocationForm(p){
-  const choices=sorted(data.transformers.filter(t=>t.status==='available'&&!current(p).some(a=>a.transformer_id===t.id)))
-  if(!choices.length){show('Назначить ТМО',empty('Нет доступных ТМО для назначения.'));return}
-  show('Назначить ТМО · № '+p.pour_no,form('allocate',p.id,`
-    ${pick('Трансформатор','transformer_id',[['','Выберите ТМО'],...choices.map(t=>[t.id,'ТМО № '+t.code])],'','required')}
-    ${pair('Начало резервирования (монтаж)','reserved_from',site(p.planned_pour))}
-    ${pair('Плановое освобождение','reserved_to',site(p.planned_release))}
-    <p class="muted">По умолчанию сроки совпадают с планом заливки. Если указать свои даты, резерв станет отдельным.</p>
-    `,'Зарезервировать'))
+async function allocationForm(p,old=null){
+  // Re-read before offering a choice. The server verifies again when the operator confirms.
+  const [pours,units,allocations]=await Promise.all(['pours','transformers','allocations'].map(all))
+  const fresh=pours.find(x=>x.id===p.id)
+  if(!fresh||!openPour(fresh)||fresh.stage!==p.stage||
+     (old&&!allocations.some(a=>a.id===old.id&&a.state==='active'))){
+    await load()
+    throw Error('Назначения уже изменены. Проверьте обновлённую карточку.')
+  }
+  const choices=freeUnits(fresh,units,allocations).map(t=>[t.id,'ТМО № '+t.code])
+  const interval=`<div><b>Заливка № ${e(fresh.pour_no)} · весь период</b><p>${fmt(startOf(fresh),true)} — ${fmt(fresh.planned_release,true)}</p></div>`
+  if(old){
+    const removed=units.find(t=>t.id===old.transformer_id)
+    show('Вывести ТМО № '+removed.code,form('withdraw',old.id,interval+
+      pick('Причина вывода','reason',[['repair','Неисправность · в ремонт'],['offsite','Перевод на другой объект'],
+        ['replace','Замена · оставить в эксплуатации'],['excess','Снижение потребности'],['other','Другая причина']],'replace')+
+      field('Комментарий к причине','comment','','maxlength="230"')+
+      pick('Свободный ТМО для замены','replacement',[['','Без замены сейчас'],...choices],'')+
+      note('Без замены при нехватке ТМО заливка приостановится. После назначения недостающих ТМО или уменьшения потребности статус восстановится автоматически.'),
+      'Подтвердить вывод','','heat'))
+    return
+  }
+  if(!choices.length){
+    show('Нет свободных ТМО',interval+note('На весь период нет свободных трансформаторов. Проверьте занятость в сводке.'))
+    return
+  }
+  show(fresh.stage==='paused'?'Назначить замену':'Назначить ТМО',form('allocate',fresh.id,
+    interval+pick('Свободные ТМО','transformer_id',[['','Выберите ТМО'],...choices],'','required')+
+    note(running(fresh)?'ТМО сразу перейдёт в работу. Время фактического подключения запишется отдельно.':'При начале прогрева все зарезервированные ТМО перейдут в работу.'),
+    running(fresh)?'Назначить ТМО':'Зарезервировать'))
+}
+function undoStartForm(p){
+  const end=p.pre_start_release&&ms(p.pre_start_release)>Math.max(ms(p.planned_start),ms(p.planned_pour))?p.pre_start_release:p.planned_release
+  show('Отменить старт',form('undo-start',p.id,`<div><h3>${e(title(p))}</h3>
+    <p class="spaced">Вернуть заливку в план и убрать отметку о фактическом старте?</p>
+    <p class="spaced">ТМО ${e(assigned(p))} вернутся в резерв. Срок резерва — с ${fmt(p.planned_pour,true)} до ${fmt(end,true)}.</p>
+    <p class="muted spaced">Уже выведенные ТМО останутся в истории. Операция будет записана в журнал.</p></div>`,
+    'Вернуть в план','','heat'))
 }
 
 function equipment(){
@@ -400,17 +488,31 @@ function transformerForm(t){
     pick('Состояние','status',['available','repair','offsite','retired'],t?.status)+memo(t?.notes)))
 }
 function tasks(){
-  const items=data.shift_tasks.slice().sort((a,b)=>Number(a.done)-Number(b.done)||ms(a.due_at)-ms(b.due_at))
-  return heading('Задания','task','Задание')+(items.map(t=>`<article class="panel">
+  const target=get('pours',taskPour)
+  if(taskPour!=='general'&&!target)taskPour=''
+  const byNo=[...data.pours].sort((a,b)=>textSort(a.pour_no,b.pour_no))
+  const visible=data.shift_tasks.filter(t=>!taskPour||(taskPour==='general'?!t.pour_id:t.pour_id===taskPour))
+  const panel=`<section class="panel"><div class="filters">
+    ${pick('Заливка','taskPour',[['','Все задания'],['general','Общие задания'],...byNo.map(p=>[p.id,'№ '+p.pour_no])],taskPour,'id="taskPour"')}
+    ${target?btn('open','К заливке № '+target.pour_no,target.id):''}</div>
+    <p class="muted spaced">Выполнено ${visible.filter(t=>t.done).length} из ${visible.length}</p></section>`
+  const items=visible.slice().sort((a,b)=>Number(a.done)-Number(b.done)||ms(a.due_at)-ms(b.due_at))
+  return heading('Задания','task','Задание')+panel+(items.map(t=>`<article class="panel">
     <div class="bar wrap-small"><h3>${e(t.title)}</h3><span class="${t.done?'green':ms(t.due_at)<Date.now()?'red':'muted'}">${t.done?'Выполнено · ':''}${fmt(t.due_at,true)}</span></div>
-    <p class="muted spaced">${t.pour_id?e(title(get('pours',t.pour_id))):'Общее задание'}</p>${note(t.notes)}
+    <p class="muted spaced">${t.pour_id?e(title(get('pours',t.pour_id))):'Общее задание'}${t.auto_cold_ends?' · По карточке заливки':''}</p>${note(t.notes)}
     <div class="actions spaced">${btn(t.done?'undo':'done',t.done?'Вернуть в работу':'Выполнено',t.id,t.done?'':'primary')}
     ${btn('task','Изменить',t.id)}${del('shift_tasks',t.id)}</div></article>`).join('')||empty('Заданий пока нет'))
 }
 function taskForm(t){
-  const plans=pourList().filter(p=>openPour(p)||p.id===t?.pour_id)
+  if(t?.auto_cold_ends){
+    show('Задание по заливке',form('task',t.id,`<div><h3>${e(t.title)}</h3><p>Срок — ${fmt(t.due_at,true)}</p>
+      ${note('Количество и срок меняются в карточке заливки.')}</div>`+memo(t.notes)))
+    return
+  }
+  const selected=t?t.pour_id:taskPour
+  const plans=pourList().filter(p=>openPour(p)||p.id===selected)
   show(t?'Изменить задание':'Новое задание',form('task',t?.id,
-    pick('Заливка','pour_id',[['','Общее задание'],...plans.map(p=>[p.id,title(p)])],t?.pour_id)+
+    pick('Заливка','pour_id',[['','Общее задание'],...plans.map(p=>[p.id,title(p)])],selected)+
     field('Что сделать','title',t?.title,'required maxlength="300"')+
     pair('Срок','due_at',t?site(t.due_at):defaultStart())+memo(t?.notes)))
 }
@@ -432,7 +534,30 @@ function lists(){
   }
   return `<div class="grid cards">${catalog('brigades','Бригады','brigade')}${catalog('sections','Блок-секции','section_id')}</div>
    ${member.is_admin?`<section class="panel"><div class="bar wrap-small"><div><h2>Доступ электриков</h2><p class="muted">Создайте каждому специалисту свой логин для журнала операций.</p></div>
-    ${btn('account','＋ Создать логин','','primary')}</div></section>`:''}`
+    ${btn('account','＋ Создать логин','','primary')}</div></section>
+    <section class="panel danger-zone"><div class="bar wrap-small">
+      <div><h2>Очистка базы</h2><p class="muted">Заливки, назначения, задания и оба журнала. Справочники и доступы сохранятся.</p></div>
+      ${btn('clear','Очистить базу','','danger')}</div></section>`:''}`
+}
+function clearForm(){
+  if(!member.is_admin)throw Error('Только для администратора')
+  clearTicket=null
+  show('Очистка базы · шаг 1 из 2',form('clear-preview','',`
+    <p class="alert">Будут удалены все заливки, назначения ТМО, задания, записи при передаче смены и журнал операций. Отменить очистку нельзя.</p>
+    <p>Учётные записи и права, трансформаторы, бригады и блок-секции сохранятся.</p>
+    <p>Перейти ко второму подтверждению?</p>`,'Да, продолжить','','danger'))
+}
+function confirmClear(ticket){
+  clearTicket=ticket.token
+  show('Очистка базы · шаг 2 из 2',form('clear-confirm','',`
+    <p class="alert">Окончательное удаление данных для всех участников.</p>
+    <div>Заливки — ${ticket.pours}, из них в работе или на паузе — ${ticket.running}<br>
+    Назначения ТМО — ${ticket.allocations}<br>Задания — ${ticket.tasks}<br>
+    Передача смены — ${ticket.handover}<br>Журнал операций — ${ticket.history}</div>
+    ${field('Для подтверждения введите ОЧИСТИТЬ','phrase','','required autocomplete="off" spellcheck="false"')}
+    <p class="muted">Подтверждение действует 2 минуты. Если за это время изменятся записи, очистка отменится.</p>`,
+    'Удалить безвозвратно','','danger'))
+  $('contents').querySelector('.submit button.danger').disabled=true
 }
 function catalogForm(table,item){
   const brigade=table==='brigades'
@@ -479,7 +604,7 @@ function removeForm(table,id){
   switch(table){
     case 'pours':
       caption='заливку № '+row.pour_no
-      if(row.stage==='heating'||current(row).some(a=>a.state==='active')) reason='Сначала завершите прогрев и освободите активные ТМО.'
+      if(running(row)||current(row).some(a=>a.state==='active')) reason='Сначала завершите прогрев или отмените старт.'
       warning='Назначения ТМО этой заливки удалятся. Связанные задания станут общими.'
       break
     case 'transformers':
@@ -509,7 +634,20 @@ async function click(a,id){
     case 'prev':week--;return render()
     case 'next':week++;return render()
     case 'today':week=0;return render()
-    case 'open':tab='pours';focusId='pour-'+p.id;return render()
+    case 'locate':
+      week=Math.floor((ms(iso(day(startOf(p))+'T00:00'))-ms(iso(day()+'T00:00')))/(7*86400000))
+      focusId='schedule';return render()
+    case 'reset-filters':filters=defaultFilters();extraFilters=false;return render()
+    case 'open':
+      if(!displayPours([p],filters).length)filters=defaultFilters()
+      tab='pours';focusId='pour-'+p.id;return render()
+    case 'pour-tasks':taskPour=p.id;tab='tasks';render();window.scrollTo(0,0);return
+    case 'withdraw':{
+      const item=get('allocations',id)
+      return allocationForm(get('pours',item.pour_id),item)
+    }
+    case 'undo-start':return undoStartForm(p)
+    case 'clear':return clearForm()
     case 'pour':return pourForm(p)
     case 'start':case 'finish':return heatForm(p,a==='finish')
     case 'allocate':return allocationForm(p)
@@ -528,17 +666,26 @@ async function click(a,id){
     case 'done':case 'undo':
       await write('shift_tasks',id,{done:a==='done'},'&done=eq.'+(a==='undo'))
       return changed()
-    case 'activate':case 'cancel':case 'release':{
+    case 'cancel':{
       const item=get('allocations',id)
-      const captions={activate:'Отметить начало использования',release:'Подтвердить освобождение',cancel:'Отменить резерв'}
-      const state={activate:'active',release:'released',cancel:'cancelled'}[a]
-      if(!confirm(`${captions[a]} ТМО № ${code(item)}?`))return
-      await write('allocations',id,{state},'&state=eq.'+item.state)
+      if(!confirm(`Отменить резерв ТМО № ${code(item)}?`))return
+      await write('allocations',id,{state:'cancelled'},'&state=eq.reserved')
       focusId='pour-'+item.pour_id
       return changed()
     }
   }
 }
+$('view').addEventListener('change',ev=>{
+  if(busy)return
+  const el=ev.target
+  if(el.id==='taskPour'){taskPour=el.value;render();return}
+  if(el.closest('#pourFilters')){
+    filters[el.name]=el.value
+    extraFilters=$('moreFilters').open
+    render()
+    $('pourFilters').querySelector('[name="'+el.name+'"]')?.focus({preventScroll:true})
+  }
+})
 document.addEventListener('click',ev=>{
   const b=ev.target.closest('button')
   if(!b||busy)return
@@ -547,7 +694,10 @@ document.addEventListener('click',ev=>{
     if(selected==='history')await readHistory(history.from,history.to)
     tab=selected;render();window.scrollTo(0,0)
   })
-  if(act)run(()=>click(act,id))
+  if(act){
+    if(['prev','today','next'].includes(act))focusId=b.closest('section')?.id||''
+    run(()=>click(act,id))
+  }
 })
 function timestamp(f,key,optional=false){
   const local=timeValue(f,key)
@@ -564,6 +714,19 @@ async function submit(f){
   const p=get('pours',id)
   const when=key=>timestamp(f,key)
   switch(type){
+    case 'clear-preview':
+      if(!member.is_admin)throw Error('Недостаточно прав')
+      return confirmClear(await rpc('request_planner_clear'))
+    case 'clear-confirm':{
+      if(!member.is_admin||!clearTicket||d.phrase.trim()!=='ОЧИСТИТЬ')throw Error('Введите слово ОЧИСТИТЬ')
+      const result=await rpc('confirm_planner_clear',{p_token:clearTicket,p_text:d.phrase.trim()})
+      if(!result?.cleared)throw Error('Очистка не подтверждена сервером.')
+      taskPour='';filters=defaultFilters();extraFilters=false;week=0;tab='overview'
+      history={from:plusDays(day(),-6),to:day(),rows:[],limit:40}
+      for(const name of ['pours','shift_tasks','allocations','shift_log'])data[name]=[]
+      render()
+      return changed('База очищена. Справочники и доступы сохранены.')
+    }
     case 'history':
       await readHistory(d.from,d.to)
       return render()
@@ -590,28 +753,47 @@ async function submit(f){
     case 'log':
       await write('shift_log',id,{message:required(d.message)})
       break
-    case 'task':
-      await write('shift_tasks',id,{title:required(d.title),notes:d.notes.trim(),due_at:when('due_at'),pour_id:d.pour_id||null})
-      break
-    case 'allocate':{
-      const reserved_from=when('reserved_from'),reserved_to=when('reserved_to')
-      if(reserved_to<=reserved_from)throw Error('Освобождение должно быть позже начала резерва.')
-      const follow_plan=ms(reserved_from)===ms(p.planned_pour)&&ms(reserved_to)===ms(p.planned_release)
-      await write('allocations','',{pour_id:id,transformer_id:d.transformer_id,reserved_from,reserved_to,follow_plan})
-      focusId='pour-'+id
+    case 'task':{
+      const payload=get('shift_tasks',id)?.auto_cold_ends?{notes:d.notes.trim()}:
+        {title:required(d.title),notes:d.notes.trim(),due_at:when('due_at'),pour_id:d.pour_id||null}
+      await write('shift_tasks',id,payload)
+      if(!get('shift_tasks',id)?.auto_cold_ends&&taskPour)taskPour=d.pour_id||'general'
       break
     }
+    case 'allocate':{
+      const assigned=await write('allocations','',{pour_id:id,transformer_id:d.transformer_id})
+      focusId='pour-'+id
+      return changed(assigned.state==='active'?'ТМО в работе':'ТМО зарезервирован на весь период')
+    }
+    case 'withdraw':{
+      const item=get('allocations',id)
+      const captions={repair:'Неисправность',offsite:'Другой объект',replace:'Замена',excess:'Снижение потребности',other:'Другое'}
+      if(d.reason==='other'&&!d.comment.trim())throw Error('Укажите причину в комментарии.')
+      const reason=[captions[d.reason],d.comment.trim()].filter(Boolean).join(' · ')
+      const status=['repair','offsite'].includes(d.reason)?d.reason:'available'
+      const stage=await rpc('withdraw_transformer',{p_assignment:id,p_reason:reason,p_status:status,p_replacement:d.replacement||null})
+      focusId='pour-'+item.pour_id
+      return changed(stage==='paused'?'Заливка приостановлена. Не хватает ТМО.':d.replacement?'ТМО заменён':'ТМО выведен из заливки')
+    }
+    case 'undo-start':{
+      await write('pours',id,{stage:'planned',heating_started_at:null},'&stage=eq.'+p.stage)
+      focusId='pour-'+id
+      return changed('Старт отменён. Заливка возвращена в план.')
+    }
     case 'start':{
+      if(!p.required_tmo||shortage(p))throw Error('Нельзя начать прогрев. Недостаточно ТМО.')
       const heating_started_at=when('heating_started_at'),planned_release=when('planned_release')
       if(ms(heating_started_at)>Date.now()+60000)throw Error('Для фактического запуска выберите текущее или прошедшее время.')
       if(heating_started_at>=planned_release)throw Error('Окончание должно быть позже начала прогрева.')
+      if(ms(planned_release)<=ms(p.planned_pour))throw Error('Плановое окончание раньше начала бетонирования. Сначала уточните даты заливки.')
       await write('pours',id,{stage:'heating',heating_started_at,planned_release},'&stage=eq.'+p.stage)
+      focusId='pour-'+id
       return changed('Начало прогрева записано')
     }
     case 'finish':{
       const heating_ended_at=when('heating_ended_at')
       if(ms(heating_ended_at)<ms(p.heating_started_at))throw Error('Окончание раньше начала прогрева.')
-      await write('pours',id,{stage:'finished',heating_ended_at},'&stage=eq.heating')
+      await write('pours',id,{stage:'finished',heating_ended_at},'&stage=eq.'+p.stage)
       return changed('Прогрев завершён, ТМО освобождены')
     }
     case 'pour':{
@@ -639,6 +821,7 @@ async function submit(f){
         cold_ends:Number(d.cold_ends),required_tmo:Number(d.required_tmo),notes:d.notes.trim()}
       if(d.stage)payload.stage=d.stage
       const row=await write('pours',id,payload,p?'&stage=eq.'+p.stage:'')
+      if(!displayPours([row],filters).length)filters=defaultFilters()
       tab='pours';focusId='pour-'+row.id
       break
     }

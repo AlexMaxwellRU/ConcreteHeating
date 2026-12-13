@@ -148,3 +148,54 @@ legend{font-weight:650;padding-right:10px}
  .summary + .muted{margin:0 0 12px}
  .filters label{font-size:13px}
 }
+
+/* Pour filters, linked work and the two schedules */
+#pourFilters{gap:10px;padding-block:14px}
+#pourFilters summary{font-size:15px}
+#pourFilters summary span{margin-left:6px;font-weight:400}
+#pourFilters .bar{border-top:1px solid var(--line);padding-top:6px}
+#pourFilters .quiet{min-height:36px;padding:4px 0}
+#pourFilters .triple{grid-template-columns:repeat(3,minmax(0,1fr))}
+.task-mark{width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:9px 12px;min-height:44px;text-align:left;border:1px solid transparent;
+  margin-top:12px;margin-bottom:6px;font-size:14px}
+.task-mark b{font-weight:550;white-space:nowrap;font-size:13px}
+.task-mark:hover{border-color:currentColor}
+.task-dot{padding:0;min-height:28px;min-width:28px;border:0;border-radius:50%;margin:2px;font-weight:700}
+.task-mark.ok,.task-dot.ok{background:#e2f5ee;color:#086148}
+.task-mark.pending,.task-dot.pending{background:#fff0df;color:#963607}
+.task-mark.neutral,.task-dot.neutral{background:#eff3f8;color:#425b74}
+.task-mark + .summary{margin-top:14px}
+.pill.pause,.pause{background:#ffebb4;color:#85500a}
+.panel.paused{border-color:#e6c374}
+.pour-days th{font-weight:600;max-width:108px;white-space:normal}
+.pour-days td{height:36px}
+.day-mark{display:inline-block;width:15px;height:7px;vertical-align:middle;border-radius:4px;background:currentColor}
+button.date-link{min-height:36px;padding:0 6px;border:0;text-decoration:underline;text-underline-offset:3px;color:var(--blue)}
+.danger-zone{border-color:#e7c2bd}
+.danger-zone h2{color:var(--red)}
+.submit button.danger:last-child{margin-inline:0;color:white;background:#9f2d20;border-color:#9f2d20}
+button:disabled{cursor:not-allowed}
+button:disabled:hover{background:#eee}
+@media(max-width:720px){
+ #pourFilters .triple{grid-template-columns:repeat(2,minmax(0,1fr))}
+ #pourFilters .triple label:last-child{grid-column:span 2}
+ #pourFilters select{padding-inline:6px;font-size:14px}
+ #pourFilters .grid{gap:8px}
+ .task-mark{padding:9px 10px;flex-wrap:wrap;font-size:13px;gap:6px}
+ .task-mark b{font-size:12px;margin-left:auto}
+ .pour-days .day-mark{width:10px}
+ .pour-days th:first-child{max-width:65px}
+ button.date-link{padding-inline:2px}
+ .summary .actions{grid-column:1/-1}
+}
+@media(max-width:400px){
+ #pourFilters .grid:not(.triple){grid-template-columns:minmax(0,1.3fr) minmax(0,1fr)}
+ #pourFilters .muted{font-size:12px}
+ #pourFilters .quiet{font-size:13px}
+}
+@media(max-width:359px){
+ #pourFilters .grid:not(.triple){grid-template-columns:1fr}
+ #pourFilters summary span{display:none}
+}
+

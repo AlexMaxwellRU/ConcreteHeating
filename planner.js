@@ -35,8 +35,8 @@ export const labels={
   available:'В эксплуатации',repair:'Ремонт',offsite:'Другой объект',retired:'Выведен',
   owned:'Собственный',rented:'Аренда',pylon:'Пилоны',column:'Колонны',slab:'Плита',wall:'Стена',
   other:'Другое',planned:'Запланировано',preparing:'Подготовка',ready:'Готово к заливке',
-  heating:'Прогрев',finished:'Завершено',cancelled:'Отменено',reserved:'Резерв',
-  active:'Задействован',released:'Освобождён',INSERT:'Создание',UPDATE:'Изменение',DELETE:'Удаление'
+  heating:'Активна',paused:'Приостановлена',finished:'Завершено',cancelled:'Отменено',reserved:'Резерв',
+  active:'В работе',released:'Освобождён',INSERT:'Создание',UPDATE:'Изменение',DELETE:'Удаление'
 }
 const keys = {
   code:'Номер ТМО', brigade:'Бригада', name:'Название', section_id:'Блок-секция', floor_label:'Этаж',
@@ -46,7 +46,7 @@ const keys = {
   notes:'Примечание', stage:'Этап', pour_no:'Номер заливки', ownership:'Принадлежность', status:'Состояние',
   state:'Статус', message:'Сообщение', title:'Задание', due_at:'Срок', done:'Выполнено',
   reserved_from:'Резерв с',reserved_to:'Резерв до',started_at:'Задействован', released_at:'Освобождён',
-  follow_plan:'По плану заливки',display_name:'Имя', is_admin:'Администратор', previous_code:'Старый номер',
+  release_reason:'Причина вывода',auto_cold_ends:'Автозадание',follow_plan:'По плану заливки',display_name:'Имя', is_admin:'Администратор', previous_code:'Старый номер',
   pour_id:'Заливка', transformer_id:'ТМО', author_name:'Автор'
 }
 const snapshots={brigade:'brigade_label',section_id:'section_label',pour_id:'pour_label',transformer_id:'transformer_label'}
@@ -101,4 +101,44 @@ export function alias(name){
     throw Error('Логин — от 3 до 15 букв или цифр. Можно использовать дефис и подчёркивание.')
   const hex=Array.from(new TextEncoder().encode(login),x=>x.toString(16).padStart(2,'0')).join('')
   return 'u'+hex+'@shift.planner.invalid'
+}
+
+// Planning groups are also used by the schedule, filters and equipment picker.
+export const planned=p=>['planned','preparing','ready'].includes(p.stage)
+export const running=p=>p.stage==='heating'||p.stage==='paused'
+export const isCurrent=p=>planned(p)||p.stage==='heating'
+export const startOf=p=>Math.min(ms(p.planned_pour),p.heating_started_at?ms(p.heating_started_at):Infinity)
+export function freeUnits(p,units,allocations,now=Date.now()){
+  const begin=startOf(p), end=ms(p.planned_release)
+  const blocked=new Set(allocations.filter(a=>live(a)&&(
+    a.pour_id===p.id ||
+    (ms(a.reserved_from)<end && begin<ms(a.reserved_to)) ||
+    (a.state==='active'&&(running(p)||ms(a.reserved_to)<=now))
+  )).map(a=>a.transformer_id))
+  return units.filter(t=>t.status==='available'&&!blocked.has(t.id)).sort((a,b)=>textSort(a.code,b.code))
+}
+export function displayPours(items,filters){
+  const {status,section,brigade,kind,order}=filters
+  const byNo=(a,b)=>textSort(a.pour_no,b.pour_no)
+  const byDate=(a,b)=>ms(a.planned_pour)-ms(b.planned_pour)||byNo(a,b)
+  const group=p=>!isCurrent(p)?(p.stage==='paused'?2:3)
+    :order==='planned'?Number(!planned(p)):order==='active'?Number(planned(p)):0
+  const accept=p=>!status || (status==='current'?isCurrent(p):
+    status==='planned'?planned(p):p.stage===status)
+  return items.filter(p=>accept(p)&&(!section||(p.section_id||'none')===section)&&
+    (!brigade||String(p.brigade)===brigade)&&(!kind||p.kind===kind)).sort((a,b)=>{
+    switch(order){
+      case 'numUp':return byNo(a,b)
+      case 'numDown':return byNo(b,a)
+      case 'dateUp':return byDate(a,b)
+      case 'dateDown':return byDate(b,a)
+      default:return group(a)-group(b)||byDate(a,b)
+    }
+  })
+}
+export function pourDay(p,date,now=Date.now()){
+  const d=midnight(date), end=ms(p.heating_ended_at||p.planned_release)
+  const through=running(p)?Math.max(end,now+1):end
+  if(startOf(p)>=d+DAY||through<=d) return ''
+  return ({cancelled:'out',finished:'past',heating:'hot',paused:'pause'})[p.stage]||'booked'
 }

@@ -1,4 +1,4 @@
-const CACHE='concrete-heating-shell-v2'
+const CACHE='concrete-heating-shell-v3'
 const shell=['./','./index.html','./manifest.webmanifest','./icon.svg','./ui.css','./planner.js','./app.js']
 self.addEventListener('install',event=>event.waitUntil((async()=>{
   const cache=await caches.open(CACHE)
