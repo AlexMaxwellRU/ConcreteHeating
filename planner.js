@@ -1,0 +1,104 @@
+// Shared by the browser and the server. All civil dates are in the site's UTC+5.
+export const HOUR = 3600000, DAY = 24 * HOUR, HEAT = 72 * HOUR
+export const ms = value => new Date(value).valueOf()
+export const site = (value = Date.now()) => new Date(ms(value) + 5 * HOUR).toISOString().slice(0, 16)
+export const day = value => site(value).slice(0, 10)
+export const iso = local => new Date(local + ':00+05:00').toISOString()
+export const midnight = date => ms(iso(date + 'T00:00'))
+export const plusDays = (date, n) => day(midnight(date) + n * DAY)
+export const after72 = local => site(ms(iso(local)) + HEAT)
+export const dateText = d => d.split('-').reverse().join('.')
+export const fmt = (v, full=false) => {
+  if (!v) return '—'
+  const [date, time] = site(v).split('T')
+  return (full ? dateText(date) : dateText(date).slice(0,5)) + ' ' + time
+}
+export const textSort = (a,b) => String(a).localeCompare(String(b),'ru',{numeric:true})
+export const live = a => a.state==='reserved' || a.state==='active'
+export const openPour = p => !['finished','cancelled'].includes(p.stage)
+export const byDay = (a,date,now=Date.now()) => {
+  const edge = midnight(date)
+  if (a.state==='cancelled') return false
+  let start=ms(a.reserved_from), stop=ms(a.reserved_to)
+  if (a.state==='released') {
+    if (!a.started_at || !a.released_at) return false
+    start=ms(a.started_at)
+    stop=ms(a.released_at)
+  } else if (a.state==='active') {
+    if (a.started_at) start=Math.min(start,ms(a.started_at))
+    // Overdue equipment remains occupied through today, without coloring every future day.
+    stop=Math.max(stop,now+1)
+  }
+  return start < edge + DAY && stop > edge && start < stop
+}
+export const labels={
+  available:'В эксплуатации',repair:'Ремонт',offsite:'Другой объект',retired:'Выведен',
+  owned:'Собственный',rented:'Аренда',pylon:'Пилоны',column:'Колонны',slab:'Плита',wall:'Стена',
+  other:'Другое',planned:'Запланировано',preparing:'Подготовка',ready:'Готово к заливке',
+  heating:'Прогрев',finished:'Завершено',cancelled:'Отменено',reserved:'Резерв',
+  active:'Задействован',released:'Освобождён',INSERT:'Создание',UPDATE:'Изменение',DELETE:'Удаление'
+}
+const keys = {
+  code:'Номер ТМО', brigade:'Бригада', name:'Название', section_id:'Блок-секция', floor_label:'Этаж',
+  zone:'Оси', kind:'Конструкция', volume:'Объём, м³', cold_ends:'Холодные концы', required_tmo:'Нужно ТМО',
+  planned_pour:'Начало бетонирования', concrete_end:'Конец бетонирования', planned_start:'План начала прогрева',
+  planned_release:'План окончания прогрева', heating_started_at:'Начало прогрева', heating_ended_at:'Конец прогрева',
+  notes:'Примечание', stage:'Этап', pour_no:'Номер заливки', ownership:'Принадлежность', status:'Состояние',
+  state:'Статус', message:'Сообщение', title:'Задание', due_at:'Срок', done:'Выполнено',
+  reserved_from:'Резерв с',reserved_to:'Резерв до',started_at:'Задействован', released_at:'Освобождён',
+  follow_plan:'По плану заливки',display_name:'Имя', is_admin:'Администратор', previous_code:'Старый номер',
+  pour_id:'Заливка', transformer_id:'ТМО', author_name:'Автор'
+}
+const snapshots={brigade:'brigade_label',section_id:'section_label',pour_id:'pour_label',transformer_id:'transformer_label'}
+function present(k,v,obj){
+  if(obj?.[snapshots[k]])return obj[snapshots[k]]
+  if(v===null || v===undefined || v==='') return '—'
+  if(typeof v==='boolean') return v?'Да':'Нет'
+  if(['planned_pour','planned_start','planned_release','concrete_end','heating_started_at','heating_ended_at','reserved_from','reserved_to','due_at','started_at','released_at'].includes(k)) return fmt(v,true)
+  if(['stage','status','state','ownership','kind'].includes(k)) return labels[v]??v
+  return String(v)
+}
+export function changes(o){
+  const before=o.old_data, after=o.new_data
+  const lines=[]
+  for(const [key,name] of Object.entries(keys)){
+    const a=before?.[key], b=after?.[key]
+    if(a===b) continue
+    if ((!before||!after) && (a??b??'')==='') continue
+    const text=before&&after ? present(key,a,before)+' → '+present(key,b,after) : present(key,a??b,before??after)
+    lines.push(name+' — '+text)
+  }
+  return lines.join('\n')
+}
+export function report(rows,from,to){
+  return ['Прогрев бетона · Журнал операций',dateText(from)+' — '+dateText(to)+' · UTC+5',
+    'Записей — '+rows.length,'', ...rows.map(o=>[fmt(o.occurred_at,true)+' · '+o.actor_name,
+      labels[o.action]+' · '+o.item,changes(o),''].join('\n'))].join('\n')
+}
+// Use keyset pagination so that new operations cannot move the next page.
+export function historyQuery(from,to,cursor=null){
+  const query=new URLSearchParams({select:'*',order:'id.desc',limit:'200'})
+  query.append('occurred_at','gte.'+new Date(midnight(from)).toISOString())
+  query.append('occurred_at','lt.'+new Date(midnight(to)+DAY).toISOString())
+  if(cursor) query.set('id','lt.'+cursor)
+  return '?'+query
+}
+export async function historyRows(fetchPage,from,to){
+  if(!/^\d{4}-\d\d-\d\d$/.test(from)||!/^\d{4}-\d\d-\d\d$/.test(to)||from>to||
+     day(midnight(from))!==from||day(midnight(to))!==to) throw Error('Проверьте даты отчёта')
+  const rows=[]
+  for(;;){
+    const page=await fetchPage(historyQuery(from,to,rows.at(-1)?.id))
+    rows.push(...page)
+    if(page.length<200) return rows
+    if(rows.length>=10000) throw Error('Более 9 999 операций. Выберите меньший период.')
+  }
+}
+// An internal Auth identifier. No mailbox, lookup table or public sign-up required.
+export function alias(name){
+  const login=String(name).trim().toLowerCase()
+  if(!/^[a-zа-яё0-9][a-zа-яё0-9_-]{2,14}$/u.test(login))
+    throw Error('Логин — от 3 до 15 букв или цифр. Можно использовать дефис и подчёркивание.')
+  const hex=Array.from(new TextEncoder().encode(login),x=>x.toString(16).padStart(2,'0')).join('')
+  return 'u'+hex+'@shift.planner.invalid'
+}
