@@ -46,7 +46,7 @@ const keys = {
   notes:'Примечание', stage:'Этап', pour_no:'Номер заливки', ownership:'Принадлежность', status:'Состояние',
   state:'Статус', message:'Сообщение', title:'Задание', due_at:'Срок', done:'Выполнено',
   reserved_from:'Резерв с',reserved_to:'Резерв до',started_at:'Задействован', released_at:'Освобождён',
-  release_reason:'Причина вывода',auto_cold_ends:'Автозадание',follow_plan:'По плану заливки',display_name:'Имя', is_admin:'Администратор', previous_code:'Старый номер',
+  release_reason:'Причина вывода',auto_cold_ends:'Автозадание',follow_plan:'По плану заливки',display_name:'Имя', access_role:'Группа прав', is_admin:'Администратор', previous_code:'Старый номер',
   pour_id:'Заливка', transformer_id:'ТМО', author_name:'Автор'
 }
 const snapshots={brigade:'brigade_label',section_id:'section_label',pour_id:'pour_label',transformer_id:'transformer_label'}
@@ -54,6 +54,7 @@ function present(k,v,obj){
   if(obj?.[snapshots[k]])return obj[snapshots[k]]
   if(v===null || v===undefined || v==='') return '—'
   if(typeof v==='boolean') return v?'Да':'Нет'
+  if(k==='access_role')return roleNames[v]??v
   if(['planned_pour','planned_start','planned_release','concrete_end','heating_started_at','heating_ended_at','reserved_from','reserved_to','due_at','started_at','released_at'].includes(k)) return fmt(v,true)
   if(['stage','status','state','ownership','kind'].includes(k)) return labels[v]??v
   return String(v)
