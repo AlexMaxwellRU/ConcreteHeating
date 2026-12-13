@@ -164,3 +164,16 @@ export function pourDay(p,date,now=Date.now()){
   if(startOf(p)>=d+DAY||through<=d) return ''
   return ({cancelled:'out',finished:'past',heating:'hot',paused:'pause'})[p.stage]||'booked'
 }
+
+export const roleNames={admin:'Администратор',foreman:'Бригадир',senior:'Старший смены',observer:'Наблюдающий',director:'Директор'}
+export function canAct(role,action,id=''){
+  if(['close','recovery-again','password-change','prev','today','next','locate','reset-filters','open','pour-tasks','download','more'].includes(action))return true
+  const full=role==='admin'||role==='foreman',oper=full||role==='senior'
+  if(action.startsWith('delete-'))return full
+  if(['clear','mail','account','users','user-edit','user-credentials','user-revoke'].includes(action))return role==='admin'
+  if(['brigades','sections'].includes(action))return full
+  if(action==='transformer')return full||(role==='senior'&&!!id)
+  if(action==='task')return oper||(role==='director'&&!id)
+  if(['pour','start','finish','undo-start','allocate','withdraw','cancel','done','undo','log','plus72','after-concrete'].includes(action))return oper
+  return false
+}

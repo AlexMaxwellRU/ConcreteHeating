@@ -1,5 +1,5 @@
 import {ms,site,day,iso,plusDays,after72,dateText,fmt,textSort,live,openPour,byDay,
-        labels,changes,report,historyRows,alias,isCurrent,running,startOf,freeUnits,displayPours,pourDay,loginEmail,recoveryEmail,checkNewPassword,recoveryCode} from './planner.js'
+        labels,changes,report,historyRows,alias,isCurrent,running,startOf,freeUnits,displayPours,pourDay,loginEmail,recoveryEmail,checkNewPassword,recoveryCode,roleNames,canAct} from './planner.js'
 
 const host='https://xklmotmtbdsfvgrazpho.supabase.co'
 const key='sb_publishable_EJ7ruOA20py1kdVSCt_fOg_astIRq7_'
@@ -11,7 +11,7 @@ const data={}
 let session=null, member=null, refreshing=null, busy=false, tab='overview', toast, week=0, focusId=''
 const defaultFilters=()=>({order:'current',status:'',section:'',brigade:'',kind:''})
 let filters=defaultFilters(), taskPour='', clearTicket=null, extraFilters=false
-let recovery=null
+let recovery=null, userList=[]
 let history={from:plusDays(day(),-6),to:day(),rows:[],limit:40}
 const get=(table,id)=>data[table]?.find(r=>String(r.id)===String(id))
 const current=p=>data.allocations.filter(a=>a.pour_id===p.id && live(a))
@@ -163,7 +163,7 @@ async function readHistory(from,to){
   history={from,to,rows,limit:40}
 }
 async function load(){
-  const profile=await api('planner_members?select=display_name,user_id,is_admin')
+  const profile=await api('planner_members?select=display_name,user_id,is_admin,access_role&user_id=eq.'+encodeURIComponent(session.user.id))
   if(!profile.length){leave();throw Error('Для этой учётной записи доступ не выдан. Обратитесь к администратору.')}
   const rows=await Promise.all(tables.map(all))
   if(tab==='history') await readHistory(history.from,history.to)
@@ -174,13 +174,14 @@ async function load(){
   $('login').hidden=true
   $('resume').hidden=true
   $('app').hidden=$('refresh').hidden=$('logout').hidden=false
-  $('who').textContent=member.display_name+(member.is_admin?' · Администратор':'')
+  $('who').textContent=member.display_name+' · '+roleNames[member.access_role]
   $('updated').textContent='Обновлено в '+site().slice(11)+' · UTC+5'
   render()
 }
 function leave(){
   saveSession(null)
   member=null
+  userList=[]
   tab='overview'
   week=0
   filters=defaultFilters();taskPour='';clearTicket=null;extraFilters=false
@@ -279,7 +280,7 @@ function profile(){
   const email=session?.user?.email||''
   const internal=email.endsWith('@shift.planner.invalid')
   return heading('Личный кабинет')+'<section class="panel stack"><h3>'+e(member.display_name)+'</h3>'+
-    note((member.is_admin?'Администратор':'Электрик')+(internal?' · Вход по служебному логину':email?' · '+email:''))+
+    note((roleNames[member.access_role]||'Участник')+(internal?' · Вход по служебному логину':email?' · '+email:''))+
     btn('password-change','Сменить пароль','','primary')+'</section>'
 }
 function changePasswordForm(){
@@ -289,7 +290,9 @@ function changePasswordForm(){
     'Сменить пароль'))
 }
 
-const btn=(a,label,id='',cls='')=>`<button type="button" class="${cls}" data-act="${a}" data-id="${e(id)}">${e(label)}</button>`
+const role=()=>member?.access_role
+const allowed=(a,id='')=>canAct(role(),a,id)
+const btn=(a,label,id='',cls='')=>allowed(a,id)?`<button type="button" class="${cls}" data-act="${a}" data-id="${e(id)}">${e(label)}</button>`:''
 const del=(table,id)=>btn('delete-'+table,'Удалить',id,'danger')
 const pill=(state)=>`<span class="pill ${state==='paused'?'pause':['heating','active'].includes(state)?'hot':['finished','available','released'].includes(state)?'ok':['retired','cancelled','offsite'].includes(state)?'gray':''}">${e(labels[state])}</span>`
 const note=s=>s?`<p class="muted spaced pre">${e(s)}</p>`:''
@@ -484,7 +487,7 @@ function pourForm(p){
       ${field('Номер заливки','pour_no',p?.pour_no||proposeNumber(),'required maxlength="40"')}
       ${pick('Конструкция','kind',['pylon','column','slab','wall','other'],p?.kind)}
       ${pick('Бригада','brigade',listOptions('brigades'),p?.brigade,'required')}
-      ${pick('Блок-секция','section_id',[['','Не указана'],...listOptions('sections'),['add','＋ Добавить…']],p?.section_id)}
+      ${pick('Блок-секция','section_id',[['','Не указана'],...listOptions('sections'),...(allowed('sections')?[['add','＋ Добавить…']]:[])],p?.section_id)}
       ${field('Этаж','floor_label',p?.floor_label,'maxlength="40"')}
       ${field('Оси (необязательно)','zone',p?.zone,'maxlength="200"')}
     </div>
@@ -620,6 +623,11 @@ function equipment(){
     (archive.length?`<details class="panel spaced"><summary>Выведены из эксплуатации · ${archive.length}</summary><div class="grid cards">${archive.map(card).join('')}</div></details>`:'')
 }
 function transformerForm(t){
+  if(role()==='senior'){
+    if(!t)throw Error('Недостаточно прав')
+    return show('Состояние ТМО № '+t.code,form('transformer',t.id,
+      pick('Состояние','status',['available','repair','offsite','retired'],t.status)))
+  }
   show(t?'Изменить ТМО № '+t.code:'Добавить ТМО',form('transformer',t?.id,
     field('Номер ТМО','code',t?.code,'required maxlength="50"')+
     pick('Принадлежность','ownership',['owned','rented'],t?.ownership)+
@@ -642,6 +650,13 @@ function tasks(){
     ${btn('task','Изменить',t.id)}${del('shift_tasks',t.id)}</div></article>`).join('')||empty('Заданий пока нет'))
 }
 function taskForm(t){
+  if(role()==='director'){
+    if(t)throw Error('Доступно только создание общих заданий')
+    return show('Новое общее задание',form('task','',
+      note('Задание не привязано к заливке.')+
+      field('Что сделать','title','','required maxlength="300"')+
+      pair('Срок','due_at',defaultStart())+memo()))
+  }
   if(t?.auto_cold_ends){
     show('Задание по заливке',form('task',t.id,`<div><h3>${e(t.title)}</h3><p>Срок — ${fmt(t.due_at,true)}</p>
       ${note('Количество и срок меняются в карточке заливки.')}</div>`+memo(t.notes)))
@@ -671,8 +686,8 @@ function lists(){
       }).join('')||empty('Список пока пуст')}</div></section>`
   }
   return `<div class="grid cards">${catalog('brigades','Бригады','brigade')}${catalog('sections','Блок-секции','section_id')}</div>
-   ${member.is_admin?`<section class="panel"><div class="bar wrap-small"><div><h2>Доступ электриков</h2><p class="muted">Создайте каждому специалисту свой логин для журнала операций.</p></div>
-    ${btn('account','＋ Создать логин','','primary')}</div></section>
+   ${member.is_admin?`<section class="panel"><div class="bar wrap-small"><div><h2>Пользователи и права</h2><p class="muted">Управление логинами, ролями и доступом.</p></div>
+    <div class="actions">${btn('users','Список пользователей')}${btn('account','＋ Создать логин','','primary')}</div></div></section>
     <section class="panel danger-zone"><div class="bar wrap-small">
       <div><h2>Очистка базы</h2><p class="muted">Заливки, назначения, задания и оба журнала. Справочники и доступы сохранятся.</p></div>
       ${btn('clear','Очистить базу','','danger')}</div></section>`:''}`
@@ -703,14 +718,34 @@ function catalogForm(table,item){
     field(brigade?'Имя бригадира или название':'Номер или название','name',item?.name,'required maxlength="100"')+
     (item?note('Новое название появится во всех связанных заливках.'):'')))
 }
+const roleOptions=()=>Object.entries(roleNames).filter(([k])=>k!=='admin')
+async function usersForm(){
+  const response=await admin({action:'list'})
+  userList=response.users||[]
+  show('Пользователи и права',`<div class="stack">${btn('account','＋ Создать логин','','primary')}${userList.map(u=>`
+    <div class="line"><div class="bar"><b>${e(u.name)}</b><span class="pill">${e(roleNames[u.role]||u.role)}</span></div>
+    <p class="muted">${e(u.login)}</p>${u.is_admin?note('Защищённая учётная запись'):`<div class="actions spaced">${btn('user-edit','Имя и роль',u.id)}${btn('user-credentials','Логин и пароль',u.id)}${btn('user-revoke','Отозвать доступ',u.id,'danger')}</div>`}</div>`).join('')}</div>`)
+}
+function accountEdit(a,id){
+  const u=userList.find(x=>x.id===id&&!x.is_admin)
+  if(!u)throw Error('Пользователь не найден')
+  if(a==='user-edit')return show('Имя и права',form(a,id,field('Имя','name',u.name,'required maxlength="100"')+pick('Группа','role',roleOptions(),u.role)))
+  if(a==='user-credentials')return show('Изменение данных входа',form(a,id,
+    (u.internal?field('Новый логин (необязательно)','login',u.login,'minlength="3" maxlength="15" autocomplete="off" autocapitalize="off"'):'')+
+    field('Новый пароль (необязательно)','password','','minlength="8" maxlength="72" autocomplete="new-password"','password')+
+    field('Повторите пароль','repeat','','autocomplete="new-password"','password')+
+    note('Пароль не меняется, если оставить поле пустым. Старый логин после переименования не действует.')))
+  return show('Отозвать доступ',form(a,id,note('Доступ пользователя '+u.name+' будет удалён. История его действий сохранится. Сам логин останется в Supabase Auth и не сможет войти в планировщик.'),'Отозвать','','danger'))
+}
 function accountForm(){
-  show('Доступ электрика',form('account','',
+  show('Новый пользователь',form('account','',
     field('Имя в журнале','name','','required maxlength="100" autocomplete="off"')+
+    pick('Группа прав','role',roleOptions(),'senior')+
     field('Логин','login','','required minlength="3" maxlength="15" autocomplete="off" autocapitalize="off" spellcheck="false"')+
     note('От 3 до 15 букв или цифр. Можно использовать кириллицу, дефис и подчёркивание.')+
     field('Пароль','password','','required autocomplete="new-password" minlength="8" maxlength="72"','password')+
     field('Повторите пароль','repeat','','required autocomplete="new-password"','password')+
-    note('Сотрудник сможет редактировать данные, удалять записи и читать журнал. Создание логинов и отправка журнала доступны администратору.'),'Создать логин'))
+    note('Доступ определяется выбранной группой. Администратор остаётся единственным.'),'Создать логин'))
 }
 function audit(){
   const {from,to,rows,limit}=history
@@ -765,6 +800,7 @@ function removeForm(table,id){
     'Удалить','','danger'))
 }
 async function click(a,id){
+  if(!allowed(a,id))throw Error('Недостаточно прав')
   if(a.startsWith('delete-')) return removeForm(a.slice(7),id)
   const p=get('pours',id)
   switch(a){
@@ -798,6 +834,8 @@ async function click(a,id){
     case 'log':return show(id?'Изменить запись':'Передача смены',form('log',id,memo(get('shift_log',id)?.message,'message','Сообщение для следующей смены')))
     case 'brigades':case 'sections':return catalogForm(a,get(a,id))
     case 'account':return accountForm()
+    case 'users':return usersForm()
+    case 'user-edit':case 'user-credentials':case 'user-revoke':return accountEdit(a,id)
     case 'download':return download()
     case 'more':history.limit+=40;return render()
     case 'mail':return show('Отправка журнала',form('mail','',
@@ -854,6 +892,9 @@ async function submit(f){
   const d=Object.fromEntries(new FormData(f)),{id,form:type}=f.dataset
   const p=get('pours',id)
   const when=key=>timestamp(f,key)
+  const action=({delete:'delete-'+d.table,'clear-preview':'clear','clear-confirm':'clear'})[type]||type
+  if(!['recovery-send','recovery-verify','recovery-update','history'].includes(type)&&!allowed(action,id))
+    throw Error('Недостаточно прав')
   switch(type){
     case 'recovery-send':{
       const email=recoveryEmail(d.email)
@@ -916,10 +957,24 @@ async function submit(f){
       close();tell(result.message);return
     }
     case 'account':{
-      if(d.password!==d.repeat)throw Error('Пароли не совпадают.')
+      if(!allowed('account'))throw Error('Недостаточно прав')
+      checkNewPassword(d.password,d.repeat)
       alias(d.login)
-      const result=await admin({action:'create',login:d.login,name:required(d.name),password:d.password})
-      close();tell(result.message);return
+      const result=await admin({action:'create',login:d.login,name:required(d.name),password:d.password,role:d.role})
+      await usersForm();tell(result.message);return
+    }
+    case 'user-edit':case 'user-credentials':case 'user-revoke':{
+      if(!allowed(type,id))throw Error('Недостаточно прав')
+      let payload={action:'revoke',id}
+      if(type==='user-edit')payload={action:'edit',id,name:required(d.name),role:d.role}
+      if(type==='user-credentials'){
+        const u=userList.find(x=>x.id===id)
+        const login=d.login?.trim()||''
+        if(d.password||d.repeat)checkNewPassword(d.password,d.repeat)
+        payload={action:'credentials',id,password:d.password||undefined,login:login&&login!==u?.login?login:undefined}
+      }
+      const result=await admin(payload)
+      await usersForm();tell(result.message);return
     }
     case 'delete':
       if(!tables.includes(d.table))throw Error('Неверный тип записи')
@@ -929,12 +984,13 @@ async function submit(f){
       await write(type,id,{name:required(d.name)})
       break
     case 'transformer':
-      await write('transformers',id,{code:required(d.code),status:d.status,ownership:d.ownership,notes:d.notes.trim()})
+      await write('transformers',id,role()==='senior'?{status:d.status}:{code:required(d.code),status:d.status,ownership:d.ownership,notes:d.notes.trim()})
       break
     case 'log':
       await write('shift_log',id,{message:required(d.message)})
       break
     case 'task':{
+      if(role()==='director'&&(id||d.pour_id))throw Error('Доступно только создание общих заданий')
       const payload=get('shift_tasks',id)?.auto_cold_ends?{notes:d.notes.trim()}:
         {title:required(d.title),notes:d.notes.trim(),due_at:when('due_at'),pour_id:d.pour_id||null}
       await write('shift_tasks',id,payload)
