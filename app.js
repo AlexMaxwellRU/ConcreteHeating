@@ -457,7 +457,7 @@ function pours(){
     return `<article class="panel" id="pour-${p.id}">
       <div class="bar wrap-small"><h2>Заливка № ${e(p.pour_no)} · ${labels[p.kind]}</h2>${pill(p.stage)}</div>
       <p class="spaced">${e(ref('brigades',p.brigade))} · ${e(locationText(p))}${p.zone?' · оси '+e(p.zone):''}</p>
-      <p class="muted">${p.volume} м³ · ХК ${p.cold_ends} шт. · Нужно ТМО ${p.required_tmo}</p>
+      <p class="muted">${p.volume==null?'Объём не указан':e(p.volume)+' м³'} · ХК ${p.cold_ends} шт. · Нужно ТМО ${p.required_tmo}</p>
       <div class="grid times spaced"><div><b>Бетонирование</b><p>${fmt(p.planned_pour)} — ${fmt(p.concrete_end)}</p></div>
         <div><b>${p.heating_started_at?'Прогрев':'План прогрева'}</b>
          <p>${fmt(p.heating_started_at||p.planned_start)} — ${fmt(p.heating_ended_at||p.planned_release)}</p>
@@ -493,7 +493,7 @@ function pourForm(p){
     </div>
     <div hidden id="newSection">${field('Новая блок-секция','new_section','','maxlength="100"')}</div>
     <div class="grid triple">
-      ${field('Объём, м³','volume',p?.volume,'required min="0.01" step="0.01" inputmode="decimal"','number')}
+      ${field('Объём, м³ (необязательно)','volume',p?.volume,'min="0.01" step="0.01" inputmode="decimal"','number')}
       ${field('ХК, шт.','cold_ends',p?.cold_ends,'required min="0" inputmode="numeric"','number')}
       ${field('Нужно ТМО','required_tmo',p?.required_tmo??1,'required min="1" inputmode="numeric"','number')}
     </div>
@@ -1054,7 +1054,7 @@ async function submit(f){
         picker.value=section_id;$('newSection').hidden=true
       }
       const payload={pour_no,planned_pour,concrete_end,planned_start,planned_release,brigade:Number(d.brigade),
-        kind:d.kind,section_id,floor_label:d.floor_label.trim(),zone:d.zone.trim(),volume:Number(d.volume),
+        kind:d.kind,section_id,floor_label:d.floor_label.trim(),zone:d.zone.trim(),volume:d.volume.trim()===''?null:Number(d.volume),
         cold_ends:Number(d.cold_ends),required_tmo:Number(d.required_tmo),notes:d.notes.trim()}
       if(d.stage)payload.stage=d.stage
       const row=await write('pours',id,payload,p?'&stage=eq.'+p.stage:'')

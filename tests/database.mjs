@@ -11,6 +11,11 @@ const result=async()=>{
  const first=await get("select id from pours where pour_no='1'")
  const f=" where id='"+first+"'"
  const count=async what=>get('select count(*) from '+what)
+ await exec("update pours set volume=null"+f)
+ assert.equal(await get("select volume from pours"+f),null)
+ await reject("update pours set volume=0"+f,/pours_volume_check/)
+ await exec("update pours set volume=12.5"+f)
+ assert.equal(Number(await get("select volume from pours"+f)),12.5)
  const stage=()=>get("select stage from pours"+f)
  const ticket=()=>get("select public.request_planner_clear()")
  const confirm=(t,phrase='ОЧИСТИТЬ')=>get("select public.confirm_planner_clear($1,$2)",[t,phrase])
