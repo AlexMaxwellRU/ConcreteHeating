@@ -201,3 +201,20 @@ button:disabled:hover{background:#eee}
 
 
 .passwordField{display:flex;align-items:stretch;gap:6px;min-width:0}.passwordField input{flex:1;min-width:0}.passwordToggle{flex:0 0 46px;min-height:46px;padding:4px;font-size:19px;line-height:1}.passwordToggle[aria-pressed=true]{background:#e8eff7;border-color:var(--blue)}
+
+/* Help menu and mobile quick-start guide */
+nav .help-link{display:inline-flex;align-items:center;justify-content:center;min-height:42px;padding:10px 12px;border:1px solid transparent;border-radius:9px;color:var(--blue);font-size:15px;font-weight:600;text-decoration:none}
+nav .help-link:hover{background:#e3eaf2}
+.guide-main{max-width:760px;padding-top:22px;padding-bottom:30px}
+.guide-main>h1{font-size:28px}
+.guide-main>.muted{margin-bottom:18px}
+.guide-main h2{margin-bottom:10px}
+.guide-main ul{margin:8px 0 12px;padding-left:23px}
+.guide-main li+li{margin-top:5px}
+.guide-main dl{margin:0 0 15px}
+.guide-main dt{font-weight:650;margin-top:8px}
+.guide-main dd{margin-left:0}
+.guide-rules{border-left:4px solid var(--blue)}
+@media(max-width:850px){nav .help-link{padding-inline:8px}}
+@media(max-width:620px){nav .help-link{flex:1 0 auto;min-height:40px;padding:7px;font-size:13px}.guide-main{padding-top:16px}.guide-main>h1{font-size:24px}}
+@media print{.guide{background:white}.guide-main{max-width:none;padding:0}.guide header{display:none}.guide-main .panel{break-inside:avoid;box-shadow:none;border:0;padding:7px 0}.guide-main>.muted{display:none}}
