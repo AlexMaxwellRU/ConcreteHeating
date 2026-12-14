@@ -335,7 +335,7 @@ function form(type,id,body,save='Сохранить',remove='',style='primary'){
 }
 function render(){
   if(!member) return
-  $('nav').innerHTML=Object.entries(tabs).map(([v,t])=>`<button data-tab="${v}" ${tab===v?'aria-current="page"':''}>${t}</button>`).join('')
+  $('nav').innerHTML=Object.entries(tabs).map(([v,t])=>`<button data-tab="${v}" ${tab===v?'aria-current="page"':''}>${t}</button>`).join('')+'<a class="help-link" href="./help.html" target="_blank" rel="noopener noreferrer">Как работать?</a>'
   $('view').innerHTML=({overview,pours,equipment,tasks,handover,lists,history:audit,profile}[tab])()
   if(focusId){$(focusId)?.scrollIntoView({block:'center'});focusId=''}
 }
