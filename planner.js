@@ -131,6 +131,38 @@ export const planned=p=>['planned','preparing','ready'].includes(p.stage)
 export const running=p=>p.stage==='heating'||p.stage==='paused'
 export const isCurrent=p=>planned(p)||p.stage==='heating'
 export const startOf=p=>Math.min(ms(p.planned_pour),p.heating_started_at?ms(p.heating_started_at):Infinity)
+// Current states partition the fleet. A future reservation may also belong to a unit in use now.
+export function fleetStatus(transformers,allocations,now=Date.now()){
+  const units=transformers.filter(t=>t.status!=='retired')
+  const available=new Set(units.filter(t=>t.status==='available').map(t=>t.id))
+  const working=new Set(), reserved=new Set(), future=new Set(), next=new Set()
+  let nextStart=Infinity, nextChange=Infinity
+  for(const a of allocations){
+    const id=a.transformer_id
+    if(!available.has(id))continue
+    if(a.state==='active') working.add(id)
+    if(a.state!=='reserved')continue
+    const start=ms(a.reserved_from), end=ms(a.reserved_to)
+    if(end<=now||start>=end)continue
+    if(start<=now){
+      reserved.add(id)
+      nextChange=Math.min(nextChange,end)
+    }else{
+      future.add(id)
+      if(start<nextStart){nextStart=start;next.clear()}
+      if(start===nextStart)next.add(id)
+    }
+  }
+  // An overdue active assignment takes priority until it is explicitly released.
+  for(const id of working)reserved.delete(id)
+  return {
+    free:available.size-working.size-reserved.size, working:working.size,
+    reserved:reserved.size, unavailable:units.length-available.size,
+    future:future.size, freeWithFuture:[...future].filter(id=>!working.has(id)&&!reserved.has(id)).length,
+    nextStart:next.size?nextStart:null, nextCount:next.size,
+    nextChange:Math.min(nextChange,nextStart)
+  }
+}
 export function freeUnits(p,units,allocations,now=Date.now()){
   const begin=startOf(p), end=ms(p.planned_release)
   const blocked=new Set(allocations.filter(a=>live(a)&&(
@@ -168,7 +200,7 @@ export function pourDay(p,date,now=Date.now()){
 
 export const roleNames={admin:'Администратор',foreman:'Бригадир',senior:'Старший смены',observer:'Наблюдающий',director:'Директор'}
 export function canAct(role,action,id=''){
-  if(['close','recovery-again','password-change','prev','today','next','locate','reset-filters','open','pour-tasks','download','more'].includes(action))return true
+  if(['close','recovery-again','password-change','prev','today','next','locate','reset-filters','open','preview','pour-tasks','download','more'].includes(action))return true
   const full=role==='admin'||role==='foreman',oper=full||role==='senior'
   if(action.startsWith('delete-'))return full
   if(['clear','mail','account','users','user-edit','user-credentials','user-revoke'].includes(action))return role==='admin'

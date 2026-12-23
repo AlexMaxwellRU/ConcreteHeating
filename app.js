@@ -1,5 +1,5 @@
 import {ms,site,day,iso,plusDays,after72,dateText,fmt,textSort,live,openPour,byDay,
-        labels,changes,report,historyRows,alias,isCurrent,running,startOf,freeUnits,displayPours,pourDay,loginEmail,recoveryEmail,checkNewPassword,recoveryCode,roleNames,canAct} from './planner.js'
+        labels,changes,report,historyRows,alias,isCurrent,running,startOf,fleetStatus,freeUnits,displayPours,pourDay,loginEmail,recoveryEmail,checkNewPassword,recoveryCode,roleNames,canAct} from './planner.js?v=0.6.3'
 
 const host='https://xklmotmtbdsfvgrazpho.supabase.co'
 const key='sb_publishable_EJ7ruOA20py1kdVSCt_fOg_astIRq7_'
@@ -12,6 +12,7 @@ let session=null, member=null, refreshing=null, busy=false, tab='overview', toas
 const defaultFilters=()=>({order:'current',status:'',section:'',brigade:'',kind:''})
 let filters=defaultFilters(), taskPour='', clearTicket=null, extraFilters=false
 let recovery=null, userList=[]
+let fleetTimer
 let history={from:plusDays(day(),-6),to:day(),rows:[],limit:40}
 const get=(table,id)=>data[table]?.find(r=>String(r.id)===String(id))
 const current=p=>data.allocations.filter(a=>a.pour_id===p.id && live(a))
@@ -179,6 +180,7 @@ async function load(){
   render()
 }
 function leave(){
+  clearTimeout(fleetTimer)
   saveSession(null)
   member=null
   userList=[]
@@ -305,11 +307,24 @@ const field=(label,name,v='',attrs='',type='text')=>{
   return `<label>${label}${type==='password'?'<span class="passwordField">'+input+'<button type="button" class="passwordToggle" data-password-toggle aria-label="Показать пароль" aria-pressed="false" title="Показать пароль">👁</button></span>':input}</label>`
 }
 const memo=(v='',name='notes',title='Примечание')=>`<label>${title}<textarea name="${name}" ${name==='message'?'required maxlength="4000"':''}>${e(v)}</textarea></label>`
+const clockOptions=count=>Array.from({length:count},(_,i)=>{
+  const value=String(i).padStart(2,'0')
+  return [value,value]
+})
+const hours=clockOptions(24), minutes=clockOptions(60)
 const pair=(title,key,local='',optional=false)=>{
-  const [date='',time='']=local.split('T')
-  return `<div class="datefield" data-time="${key}"><div class="datelabel">${title}</div><div class="datepair">
-   ${field('Дата',key+'_date',date,`aria-label="${title}, дата" ${optional?'':'required'}`,'date')}
-   ${field('Время',key+'_time',time,`aria-label="${title}, время" ${optional?'':'required'}`,'time')}</div></div>`
+  const [date='',hour='',minute='']=local.split(/[T:]/)
+  const attrs=part=>`aria-label="${e(title)}, ${part}" ${optional?'':'required'}`
+  const choices=(items,value)=>options(optional?[['','–'],...items]:items,value)
+  return `<div class="datefield" data-time="${key}"><div class="datelabel">${e(title)}</div><div class="datepair">
+   ${field('Дата',key+'_date',date,attrs('дата'),'date')}
+   <div class="timefield">Время (24 ч)
+     <div class="clock-pair">
+       <select name="${key}_hour" ${attrs('часы')}>${choices(hours,hour)}</select>
+       <span aria-hidden="true">:</span>
+       <select name="${key}_minute" ${attrs('минуты')}>${choices(minutes,minute)}</select>
+     </div>
+   </div></div></div>`
 }
 const defaultStart=()=>day()+'T09:00'
 const listOptions=(name)=>sorted(data[name]).map(o=>[o.id,o.name])
@@ -335,8 +350,10 @@ function form(type,id,body,save='Сохранить',remove='',style='primary'){
 }
 function render(){
   if(!member) return
+  clearTimeout(fleetTimer)
   $('nav').innerHTML=Object.entries(tabs).map(([v,t])=>`<button data-tab="${v}" ${tab===v?'aria-current="page"':''}>${t}</button>`).join('')+'<a class="help-link" href="./help.html" target="_blank" rel="noopener noreferrer">Как работать?</a>'
   $('view').innerHTML=({overview,pours,equipment,tasks,handover,lists,history:audit,profile}[tab])()
+  if(tab==='overview')refreshFleet()
   if(focusId){$(focusId)?.scrollIntoView({block:'center'});focusId=''}
 }
 function taskMark(p,compact=false){
@@ -366,26 +383,65 @@ function summary(p){
   <div class="muted">Бетонирование ${fmt(p.planned_pour)}${p.concrete_end?' — '+fmt(p.concrete_end):''} ·
   ${p.heating_started_at?'Прогрев с ':'План прогрева '}${fmt(p.heating_started_at||p.planned_start)} — ${fmt(p.heating_ended_at||p.planned_release)}</div>${taskMark(p)}`
 }
+// Recompute on reservation boundaries without reloading the tables or losing scroll position.
+function refreshFleet(){
+  clearTimeout(fleetTimer)
+  const panel=$('fleetStats')
+  if(!panel||!member||tab!=='overview')return
+  const s=fleetStatus(data.transformers,data.allocations)
+  const metrics=[['Свободно сейчас',s.free,'green'],['В работе',s.working,'red'],['В резерве сейчас',s.reserved,'blue'],['Недоступно',s.unavailable,'']]
+  panel.innerHTML=`<div class="stats">${metrics.map(([k,n,c])=>`<div><div class="muted">${k}</div><div class="value ${c}">${n}</div></div>`).join('')}</div>
+    <div class="reserve-info">
+      <div class="forecast"><b>Будущие резервы · ${s.future} ТМО</b>
+        ${s.nextCount?`<span>Ближайший — ${fmt(s.nextStart).replace(' ',' в ')} · ${s.nextCount} ТМО</span>`:''}</div>
+      ${s.future?`<p>Свободно без будущих резервов — <b>${s.free-s.freeWithFuture} ТМО</b></p>`:''}
+      <p class="muted">Резерв действует с планового начала бетонирования. При запуске прогрева ТМО переходит в работу.</p>
+    </div>`
+  if(Number.isFinite(s.nextChange))fleetTimer=setTimeout(refreshFleet,Math.min(86400000,Math.max(0,s.nextChange-Date.now())+50))
+}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshFleet()})
 function overview(){
   const units=data.transformers.filter(t=>t.status!=='retired')
   const now=Date.now(), active=data.allocations.filter(a=>a.state==='active')
-  const hot=new Set(active.map(a=>a.transformer_id))
-  const reserved=new Set(data.allocations.filter(a=>a.state==='reserved'&&ms(a.reserved_from)<=now&&ms(a.reserved_to)>now&&!hot.has(a.transformer_id)).map(a=>a.transformer_id))
-  const unavailable=units.filter(t=>t.status!=='available').length
-  const free=units.length-unavailable-hot.size-reserved.size
   const plans=pourList().filter(isCurrent)
   const paused=data.pours.filter(p=>p.stage==='paused')
   const alerts=plans.filter(p=>shortage(p)>0||p.required_tmo<1)
     .map(p=>`Заливка № ${p.pour_no} · ${p.required_tmo<1?'уточните потребность в ТМО':'не назначено ТМО — '+shortage(p)}`)
   for(const a of active) if(ms(a.reserved_to)<=now) alerts.push(`ТМО № ${code(a)} · плановый срок истёк, не освобождён`)
-  const metrics=[['Свободно сейчас',free,'green'],['В работе',hot.size,'red'],['В резерве сейчас',reserved.size,'blue'],['Недоступно',unavailable,'']]
   return `<div class="bar sectionHead"><h2>Парк ТМО · ${units.length}</h2>${btn('pour','＋ Заливка','','primary')}</div>
-    <div class="stats panel">${metrics.map(([k,n,c])=>`<div><div class="muted">${k}</div><div class="value ${c}">${n}</div></div>`).join('')}</div>
+    <div id="fleetStats" class="panel"></div>
     ${alerts.length?`<div class="panel alert">${alerts.map(e).join('<br>')}</div>`:''}
     ${paused.length?`<section class="panel paused"><h2>Приостановлены · ${paused.length}</h2><div class="list">
       ${paused.map(p=>summary(p)+`<div class="bar spaced"><b>Не хватает ТМО · ${shortage(p)}</b>${btn('allocate','Назначить замену',p.id,'primary')}</div>`).join('')}</div></section>`:''}
     <section class="panel"><div class="bar"><h2>План заливок</h2><span class="muted">${plans.length} в списке</span></div>
     <div class="list">${plans.map(summary).join('')||empty('Нет открытых заливок')}</div></section>${timeline(units,now)}`
+}
+function previewButton(p,content,cls='',tabStop=true){
+  const info=e(title(p)+' · '+labels[p.stage])
+  return `<button type="button" class="preview-link ${cls}" data-act="preview" data-id="${e(p.id)}"
+    title="${info}" aria-label="Сведения о заливке ${info}" aria-haspopup="dialog"${tabStop?'':' tabindex="-1"'}>${content}</button>`
+}
+function pourDays(p,days,now){
+  const states=days.map(d=>pourDay(p,d,now))
+  // Every day opens the same preview. Keep just one tab stop per row.
+  const focusDay=Math.max(0,states.findIndex(Boolean))
+  return states.map((state,i)=>{
+    const mark=state?'<span class="day-mark" aria-hidden="true"></span>':'·'
+    return `<td class="preview-cell ${state}">${previewButton(p,mark,'',i===focusDay)}</td>`
+  }).join('')
+}
+function equipmentDay(list,t,d,now){
+  const found=new Map()
+  for(const a of list){
+    if(!byDay(a,d,now))continue
+    const p=get('pours',a.pour_id)
+    if(!p)continue
+    const state=a.state==='active'?'hot':a.state==='reserved'?'booked':'past'
+    if(!found.has(p)||state!=='past')found.set(p,state)
+  }
+  if(!found.size)return t.status==='available'?'<td>·</td>':'<td class="out">—</td>'
+  // A transformer can move between pours in one day. Each number is a separate target.
+  return `<td class="preview-cell">${[...found].map(([p,state])=>previewButton(p,'№ '+e(p.pour_no),state)).join('')}</td>`
 }
 function timeline(units,now){
   const today=day(now), days=Array.from({length:7},(_,i)=>plusDays(today,week*7+i))
@@ -395,28 +451,22 @@ function timeline(units,now){
   return `<section class="panel" id="schedule">
     <div class="bar wrap-small"><h2>Все заливки · ${allPours.length}</h2>${dates}</div>
     <div class="legend"><span class="booked">План</span><span class="hot">Активна</span><span class="pause">Пауза</span><span class="past">Завершена</span><span class="out">Отменена</span></div>
-    ${allPours.length?`<div class="scroll"><table class="pour-days"><thead><tr><th>№</th>${head}</tr></thead>
-      <tbody>${allPours.map(p=>`<tr><th scope="row">${btn('locate',p.pour_no,p.id,'date-link')}${taskMark(p,true)}</th>${days.map(d=>{
-        const state=pourDay(p,d,now)
-        return `<td class="${state}" title="${e(title(p))} · ${labels[p.stage]}">${state?'<span class="day-mark" aria-label="'+labels[p.stage]+'"></span>':'·'}</td>`
-      }).join('')}</tr>`).join('')}</tbody></table></div>
-      <p class="muted spaced">Номер открывает неделю начала заливки, значок рядом — её задания. Показаны и заливки без ТМО.</p>`:empty('Заливок пока нет')}
+    ${allPours.length?`<p class="muted spaced">Нажмите на ячейку дня, чтобы посмотреть заливку.</p>
+      <div class="scroll"><table class="pour-days"><thead><tr><th>№</th>${head}</tr></thead>
+      <tbody>${allPours.map(p=>`<tr><th scope="row">${btn('locate',p.pour_no,p.id,'date-link')}${taskMark(p,true)}</th>${pourDays(p,days,now)}</tr>`).join('')}</tbody></table></div>
+      <p class="muted spaced">Номер слева открывает неделю начала заливки, значок рядом — задания. Показаны и заливки без ТМО.</p>`:empty('Заливок пока нет')}
     </section>
     <section class="panel" id="equipment-schedule">
     <div class="bar wrap-small"><h2>Занятость ТМО</h2>${dates}</div>
     <div class="legend"><span class="booked">Резерв</span><span class="hot">В работе</span><span class="past">Освобождён</span><span class="out">Недоступен</span></div>
+    <p class="muted spaced">Нажмите на номер заливки, чтобы посмотреть подробности.</p>
     <div class="scroll"><table><thead><tr><th>ТМО</th>${head}</tr></thead>
     <tbody>${sorted(units).map(t=>{
       const list=data.allocations.filter(a=>a.transformer_id===t.id)
-      return `<tr><th scope="row">${e(t.code)}</th>${days.map(d=>{
-        const matches=list.filter(a=>byDay(a,d,now))
-        const type=matches.some(a=>a.state==='active')?'hot':matches.some(a=>a.state==='reserved')?'booked':matches.length?'past':t.status!=='available'?'out':''
-        const pours=matches.map(a=>get('pours',a.pour_id)).filter(Boolean)
-        const caption=pours.map(p=>'№ '+p.pour_no).join(', ')
-        return `<td class="${type}" title="${e(pours.map(title).join(' · '))}">${e(caption)||(type==='out'?'—':'·')}</td>`
-      }).join('')}</tr>`
+        .sort((a,b)=>ms(a.started_at||a.reserved_from)-ms(b.started_at||b.reserved_from))
+      return `<tr><th scope="row">${e(t.code)}</th>${days.map(d=>equipmentDay(list,t,d,now)).join('')}</tr>`
     }).join('')}</tbody></table></div>
-    <p class="muted spaced">В ячейках указаны номера заливок. Учитывается любая часть суток по UTC+5. Окончание ровно в 00:00 не занимает следующий день.</p></section>`
+    <p class="muted spaced">Учитывается любая часть суток по UTC+5. Окончание ровно в 00:00 не занимает следующий день.</p></section>`
 }
 
 function allocation(a){
@@ -449,6 +499,25 @@ function filterPanel(total){
     <div class="bar"><span class="muted">Показано ${total} из ${data.pours.length}</span>${btn('reset-filters','Сбросить фильтры','','quiet')}</div>
   </div>`
 }
+function pourInfo(p){
+  return `<p class="spaced">${e(ref('brigades',p.brigade))} · ${e(locationText(p))}${p.zone?' · оси '+e(p.zone):''}</p>
+      <p class="muted">${p.volume==null?'Объём не указан':e(p.volume)+' м³'} · ХК ${p.cold_ends} шт. · Нужно ТМО ${p.required_tmo}</p>
+      <div class="grid times spaced"><div><b>Бетонирование</b><p>${fmt(p.planned_pour)}${p.concrete_end?' — '+fmt(p.concrete_end):''}</p></div>
+        <div><b>${p.heating_started_at?'Прогрев':'План прогрева'}</b>
+         <p>${fmt(p.heating_started_at||p.planned_start)} — ${fmt(p.heating_ended_at||p.planned_release)}</p>
+         ${p.heating_started_at?`<p class="muted">Начало по плану ${fmt(p.planned_start)}${!p.heating_ended_at?' · окончание плановое':''}</p>`:''}
+        </div></div>
+      ${note(p.notes)}`
+}
+function previewPour(p){
+  show('Заливка № '+p.pour_no,`
+    <div class="bar wrap-small"><h3>${e(labels[p.kind])}</h3>${pill(p.stage)}</div>
+    ${pourInfo(p)}
+    <p class="codes spaced">ТМО ${e(assigned(p))}</p>
+    <div class="block actions end spaced">
+      ${btn('close','Закрыть')}${btn('open','Открыть карточку',p.id,'primary')}
+    </div>`)
+}
 function pours(){
   const items=displayPours(data.pours,filters)
   return heading('Заливки','pour','Заливка')+filterPanel(items.length)+(items.map(p=>{
@@ -456,14 +525,7 @@ function pours(){
     const past=list.filter(a=>!live(a))
     return `<article class="panel" id="pour-${p.id}">
       <div class="bar wrap-small"><h2>Заливка № ${e(p.pour_no)} · ${labels[p.kind]}</h2>${pill(p.stage)}</div>
-      <p class="spaced">${e(ref('brigades',p.brigade))} · ${e(locationText(p))}${p.zone?' · оси '+e(p.zone):''}</p>
-      <p class="muted">${p.volume==null?'Объём не указан':e(p.volume)+' м³'} · ХК ${p.cold_ends} шт. · Нужно ТМО ${p.required_tmo}</p>
-      <div class="grid times spaced"><div><b>Бетонирование</b><p>${fmt(p.planned_pour)} — ${fmt(p.concrete_end)}</p></div>
-        <div><b>${p.heating_started_at?'Прогрев':'План прогрева'}</b>
-         <p>${fmt(p.heating_started_at||p.planned_start)} — ${fmt(p.heating_ended_at||p.planned_release)}</p>
-         ${p.heating_started_at?`<p class="muted">Начало по плану ${fmt(p.planned_start)}${!p.heating_ended_at?' · окончание плановое':''}</p>`:''}
-        </div></div>
-      ${note(p.notes)}
+      ${pourInfo(p)}
       ${taskMark(p)}
       ${openPour(p)&&(shortage(p)>0||p.required_tmo<1)?`<p class="alert spaced">${p.stage==='paused'?'Прогрев приостановлен. ':''}${!p.required_tmo?'Укажите потребность в ТМО.':`Назначено ТМО ${current(p).length} из ${p.required_tmo}. Не хватает ${shortage(p)}.`}</p>`:''}
       <div class="actions spaced grow">${stageButton(p,true)}${btn('pour','Изменить',p.id)}${del('pours',p.id)}</div>
@@ -515,14 +577,16 @@ function pourForm(p){
   f.dataset.sync=String(!frozen && (plan===start||plan===(p?.concrete_end&&site(p.concrete_end))))
   f.dataset.auto=String(!p || end===after72(plan))
 }
+function timeFields(f,key){
+  return ['date','hour','minute'].map(part=>f.elements[key+'_'+part])
+}
 function timeValue(f,key){
-  const d=f.elements[key+'_date'].value, t=f.elements[key+'_time'].value
-  return d&&t?d+'T'+t:''
+  const [d,h,m]=timeFields(f,key).map(el=>el.value)
+  return d&&h&&m?d+'T'+h+':'+m:''
 }
 function setTime(f,key,local){
-  const [d,t]=local.split('T')
-  f.elements[key+'_date'].value=d
-  f.elements[key+'_time'].value=t
+  const parts=local.split(/[T:]/)
+  timeFields(f,key).forEach((el,i)=>el.value=parts[i]??'')
 }
 function add72(f){
   const start=timeValue(f,f.dataset.form==='start'?'heating_started_at':'planned_start')
@@ -544,11 +608,16 @@ $('contents').addEventListener('input',ev=>{
   }
   const key=ev.target.closest('[data-time]')?.dataset.time
   if(!key) return
-  const d=f.elements[key+'_date'], t=f.elements[key+'_time']
-  if(ev.target===d&&d.value&&!t.value) t.value='09:00'
+  const [d,h,m]=timeFields(f,key)
   if(key==='concrete_end'){
-    if(ev.target===d&&!d.value) t.value=''
-    if(ev.target===t&&t.value&&!d.value) d.value=f.elements.planned_pour_date.value
+    if(ev.target===d){
+      if(!d.value)h.value=m.value=''
+      else if(!h.value&&!m.value){h.value='09';m.value='00'}
+    }else if(!ev.target.value)setTime(f,key,'')
+    else{
+      if(!d.value) d.value=f.elements.planned_pour_date.value
+      if(ev.target===h&&!m.value) m.value='00'
+    }
   }
   if(key==='planned_release') f.dataset.auto='false'
   if(key==='planned_start'||key==='heating_started_at'){
@@ -814,7 +883,9 @@ async function click(a,id){
       week=Math.floor((ms(iso(day(startOf(p))+'T00:00'))-ms(iso(day()+'T00:00')))/(7*86400000))
       focusId='schedule';return render()
     case 'reset-filters':filters=defaultFilters();extraFilters=false;return render()
+    case 'preview':return previewPour(p)
     case 'open':
+      if($('modal').open)close()
       if(!displayPours([p],filters).length)filters=defaultFilters()
       tab='pours';focusId='pour-'+p.id;return render()
     case 'pour-tasks':taskPour=p.id;tab='tasks';render();window.scrollTo(0,0);return
@@ -881,8 +952,8 @@ document.addEventListener('click',ev=>{
 function timestamp(f,key,optional=false){
   const local=timeValue(f,key)
   if(local)return iso(local)
-  if(optional&&!f.elements[key+'_date'].value&&!f.elements[key+'_time'].value)return null
-  throw Error('Укажите и дату, и время.')
+  if(optional&&timeFields(f,key).every(el=>!el.value))return null
+  throw Error('Укажите дату, часы и минуты.')
 }
 function required(s){
   if(!s?.trim())throw Error('Заполните обязательные поля.')

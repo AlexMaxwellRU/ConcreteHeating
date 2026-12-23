@@ -1,4 +1,4 @@
-import {site,iso,after72,byDay,day,alias,historyRows,freeUnits,displayPours,pourDay,startOf} from '../planner.js'
+import {site,iso,after72,byDay,day,alias,historyRows,freeUnits,fleetStatus,displayPours,pourDay,startOf} from '../planner.js'
 import assert from 'node:assert/strict'
 assert.equal(day('2026-12-13T19:00:00Z'),'2026-12-14')
 assert.equal(site('2026-12-15T18:47:00Z'),'2026-12-15T23:47')
@@ -53,4 +53,27 @@ const bookings=[
 ]
 assert.deepEqual(freeUnits(plan,units,bookings,now).map(x=>x.code),['2','4','10'])
 assert.deepEqual(freeUnits(active,units,bookings,now).map(x=>x.code),['2','10'])
+// Current counts are disjoint. Future reservations count distinct units even if already busy.
+const fleet=[...units,{id:'out',status:'retired'}]
+const reserve=(transformer_id,from,to,state='reserved')=>({transformer_id,state,reserved_from:iso('2026-12-'+from),reserved_to:iso('2026-12-'+to)})
+const reservations=[
+  reserve('10','19T17:00','20T00:00'),reserve('10','21T10:00','23T10:00'),
+  reserve('2','19T17:00','20T00:00'),reserve('4','18T12:00','19T17:00'),
+  reserve('4','21T10:00','23T10:00'),reserve('7','19T01:00','19T12:00','active'),
+  reserve('7','19T12:00','19T19:00'),reserve('8','18T13:00','19T13:30'),
+  reserve('9','19T14:00','20T16:00','cancelled'),reserve('9','18T09:00','19T15:00','released')
+]
+const boundary=Date.parse(iso('2026-12-19T17:00'))
+assert.deepEqual(fleetStatus(fleet,reservations,now),{
+  free:4,working:1,reserved:1,unavailable:1,future:3,freeWithFuture:2,
+  nextStart:boundary,nextCount:2,nextChange:boundary
+})
+const atStart=fleetStatus(fleet,reservations,boundary)
+assert.equal(atStart.reserved,2)
+assert.equal(atStart.future,2)
+assert.equal(atStart.freeWithFuture,1)
+assert.equal(atStart.nextChange,Date.parse(iso('2026-12-19T19:00')))
+assert.equal(fleetStatus(fleet,reservations,Date.parse(iso('2026-12-20T00:00'))).reserved,0)
+assert.equal(fleetStatus(fleet,[],now).nextStart,null)
+assert.equal(fleetStatus(fleet,[],now).free,6)
 console.log(process.env.TZ||'default timezone','OK')
