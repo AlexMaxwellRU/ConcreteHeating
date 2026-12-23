@@ -1,5 +1,5 @@
-import {ms,site,day,iso,plusDays,after72,dateText,fmt,textSort,live,openPour,byDay,
-        labels,changes,report,historyRows,alias,isCurrent,running,startOf,fleetStatus,freeUnits,displayPours,pourDay,loginEmail,recoveryEmail,checkNewPassword,recoveryCode,roleNames,canAct} from './planner.js?v=0.6.3'
+import {ms,site,day,iso,plusDays,after72,dateText,fmt,textSort,live,openPour,unitSlice,
+        labels,changes,report,historyRows,alias,isCurrent,running,startOf,fleetStatus,freeUnits,displayPours,pourSlice,loginEmail,recoveryEmail,checkNewPassword,recoveryCode,roleNames,canAct} from './planner.js?v=0.7.0'
 
 const host='https://xklmotmtbdsfvgrazpho.supabase.co'
 const key='sb_publishable_EJ7ruOA20py1kdVSCt_fOg_astIRq7_'
@@ -35,7 +35,8 @@ function tell(msg,bad=false){
 }
 function failure(err){
   const msg=err.message
-  if(err.code==='23P01'||/allocation_one_active/.test(msg)) return 'Этот ТМО уже занят. Проверьте сроки на других заливках. Изменения не сохранены.'
+  if(err.code==='23P01')return 'Время прогрева пересекается с другим назначением ТМО. Проверьте начало и окончание прогрева. Изменения не сохранены.'
+  if(/allocation_one_active/.test(msg))return 'ТМО ещё в работе на другой заливке. Сначала отметьте его освобождение.'
   if(/allocation_one_per_pour/.test(msg)) return 'Этот ТМО уже назначен на заливку.'
   if(err.code==='23505') return 'Такой номер или название уже есть в списке.'
   if(err.code==='23503') return 'Запись используется. Сначала измените связанные карточки.'
@@ -395,7 +396,7 @@ function refreshFleet(){
       <div class="forecast"><b>Будущие резервы · ${s.future} ТМО</b>
         ${s.nextCount?`<span>Ближайший — ${fmt(s.nextStart).replace(' ',' в ')} · ${s.nextCount} ТМО</span>`:''}</div>
       ${s.future?`<p>Свободно без будущих резервов — <b>${s.free-s.freeWithFuture} ТМО</b></p>`:''}
-      <p class="muted">Резерв действует с планового начала бетонирования. При запуске прогрева ТМО переходит в работу.</p>
+      <p class="muted">Резерв действует с планового начала прогрева. При запуске ТМО переходит в работу.</p>
     </div>`
   if(Number.isFinite(s.nextChange))fleetTimer=setTimeout(refreshFleet,Math.min(86400000,Math.max(0,s.nextChange-Date.now())+50))
 }
@@ -416,32 +417,49 @@ function overview(){
     <section class="panel"><div class="bar"><h2>План заливок</h2><span class="muted">${plans.length} в списке</span></div>
     <div class="list">${plans.map(summary).join('')||empty('Нет открытых заливок')}</div></section>${timeline(units,now)}`
 }
-function previewButton(p,content,cls='',tabStop=true){
-  const info=e(title(p)+' · '+labels[p.stage])
-  return `<button type="button" class="preview-link ${cls}" data-act="preview" data-id="${e(p.id)}"
-    title="${info}" aria-label="Сведения о заливке ${info}" aria-haspopup="dialog"${tabStop?'':' tabindex="-1"'}>${content}</button>`
+const clockAt=m=>String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0')
+function slotTimes(span){
+  if(span.overdue)return 'идёт'
+  if(span.from===0&&span.to===1440)return ''
+  if(span.from===0)return 'до '+clockAt(span.to)
+  if(span.to===1440)return 'с '+clockAt(span.from)
+  return clockAt(span.from)+'–'+clockAt(span.to)
+}
+function previewButton(p,span,tabStop=true,assignment=null){
+  const times=span?slotTimes(span):''
+  let info=title(p)+' · '+labels[p.stage]
+  if(assignment)info+=' · ТМО № '+code(assignment)+' · '+labels[assignment.state]
+  if(span)info+=' · '+clockAt(span.from)+(span.overdue?' — ещё в работе':'–'+clockAt(span.to))
+  // Geometry uses minutes from midnight. The whole cell remains tappable even for a minute.
+  const band=span?`<svg aria-hidden="true" class="slot-band" viewBox="0 0 1440 100" preserveAspectRatio="none">
+    <rect x="${span.from}" width="${span.to-span.from}" height="100" class="slot-fill"/>
+    <rect x="${span.from}" y="87" width="${span.to-span.from}" height="13" fill="currentColor"/>
+    ${span.to-span.from<36?`<line x1="${span.from}" x2="${span.from}" y1="0" y2="100" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke"/>`:''}
+  </svg>`:''
+  return `<button type="button" class="preview-link ${span?.state||''}" data-act="preview" data-id="${e(p.id)}"
+    ${assignment?'data-assignment="'+e(assignment.id)+'"':''}
+    title="${e(info)}" aria-label="Сведения о заливке ${e(info)}" aria-haspopup="dialog"${tabStop?'':' tabindex="-1"'}>
+    ${band}<span class="slot-label">${assignment?`<b>№ ${e(p.pour_no)}</b>`:''}${times?`<span>${times}</span>`:''}${span?'':'·'}</span>
+  </button>`
 }
 function pourDays(p,days,now){
-  const states=days.map(d=>pourDay(p,d,now))
+  const spans=days.map(d=>pourSlice(p,d,now))
   // Every day opens the same preview. Keep just one tab stop per row.
-  const focusDay=Math.max(0,states.findIndex(Boolean))
-  return states.map((state,i)=>{
-    const mark=state?'<span class="day-mark" aria-hidden="true"></span>':'·'
-    return `<td class="preview-cell ${state}">${previewButton(p,mark,'',i===focusDay)}</td>`
-  }).join('')
+  const focusDay=Math.max(0,spans.findIndex(Boolean))
+  return spans.map((span,i)=>`<td class="preview-cell">${previewButton(p,span,i===focusDay)}</td>`).join('')
 }
 function equipmentDay(list,t,d,now){
-  const found=new Map()
+  const segments=[]
   for(const a of list){
-    if(!byDay(a,d,now))continue
+    const span=unitSlice(a,d,now)
+    if(!span)continue
     const p=get('pours',a.pour_id)
     if(!p)continue
     const state=a.state==='active'?'hot':a.state==='reserved'?'booked':'past'
-    if(!found.has(p)||state!=='past')found.set(p,state)
+    segments.push(previewButton(p,{...span,state},true,a))
   }
-  if(!found.size)return t.status==='available'?'<td>·</td>':'<td class="out">—</td>'
-  // A transformer can move between pours in one day. Each number is a separate target.
-  return `<td class="preview-cell">${[...found].map(([p,state])=>previewButton(p,'№ '+e(p.pour_no),state)).join('')}</td>`
+  if(!segments.length)return t.status==='available'?'<td>·</td>':'<td class="out">—</td>'
+  return `<td class="preview-cell">${segments.join('')}</td>`
 }
 function timeline(units,now){
   const today=day(now), days=Array.from({length:7},(_,i)=>plusDays(today,week*7+i))
@@ -451,10 +469,10 @@ function timeline(units,now){
   return `<section class="panel" id="schedule">
     <div class="bar wrap-small"><h2>Все заливки · ${allPours.length}</h2>${dates}</div>
     <div class="legend"><span class="booked">План</span><span class="hot">Активна</span><span class="pause">Пауза</span><span class="past">Завершена</span><span class="out">Отменена</span></div>
-    ${allPours.length?`<p class="muted spaced">Нажмите на ячейку дня, чтобы посмотреть заливку.</p>
+    ${allPours.length?`<p class="muted spaced">Цвет показывает часы прогрева от 00:00 слева до 24:00 справа. Нажмите на ячейку для просмотра.</p>
       <div class="scroll"><table class="pour-days"><thead><tr><th>№</th>${head}</tr></thead>
       <tbody>${allPours.map(p=>`<tr><th scope="row">${btn('locate',p.pour_no,p.id,'date-link')}${taskMark(p,true)}</th>${pourDays(p,days,now)}</tr>`).join('')}</tbody></table></div>
-      <p class="muted spaced">Номер слева открывает неделю начала заливки, значок рядом — задания. Показаны и заливки без ТМО.</p>`:empty('Заливок пока нет')}
+      <p class="muted spaced">Номер слева открывает неделю начала прогрева, значок рядом — задания. Показаны и заливки без ТМО.</p>`:empty('Заливок пока нет')}
     </section>
     <section class="panel" id="equipment-schedule">
     <div class="bar wrap-small"><h2>Занятость ТМО</h2>${dates}</div>
@@ -466,7 +484,7 @@ function timeline(units,now){
         .sort((a,b)=>ms(a.started_at||a.reserved_from)-ms(b.started_at||b.reserved_from))
       return `<tr><th scope="row">${e(t.code)}</th>${days.map(d=>equipmentDay(list,t,d,now)).join('')}</tr>`
     }).join('')}</tbody></table></div>
-    <p class="muted spaced">Учитывается любая часть суток по UTC+5. Окончание ровно в 00:00 не занимает следующий день.</p></section>`
+    <p class="muted spaced">Каждая полоска показывает занятость за сутки по UTC+5. Если ТМО переходит на другую заливку в тот же день, её номер показан ниже.</p></section>`
 }
 
 function allocation(a){
@@ -509,9 +527,13 @@ function pourInfo(p){
         </div></div>
       ${note(p.notes)}`
 }
-function previewPour(p){
+function previewPour(p,a){
+  const context=a?`<div class="slot-detail"><b>ТМО № ${e(code(a))} · ${labels[a.state]}</b>
+    <p>${fmt(a.started_at||a.reserved_from)} — ${fmt(a.released_at||a.reserved_to)}${a.state==='active'?' (план)':''}</p></div>`:''
+
   show('Заливка № '+p.pour_no,`
     <div class="bar wrap-small"><h3>${e(labels[p.kind])}</h3>${pill(p.stage)}</div>
+    ${context}
     ${pourInfo(p)}
     <p class="codes spaced">ТМО ${e(assigned(p))}</p>
     <div class="block actions end spaced">
@@ -568,7 +590,7 @@ function pourForm(p){
       ${pair('Окончание прогрева','planned_release',end)}
     </div><div class="actions spaced">${btn('plus72','Окончание через 72 ч','','quiet')}
       ${!frozen?btn('after-concrete','Начало после бетонирования','','quiet'):''}</div>
-      ${id&&current(p).length?note('Все ТМО резервируются на весь период заливки. Изменение дат сдвинет резервы.'):''}
+      ${note('ТМО нужны с начала до окончания прогрева. Изменение времени прогрева сдвигает резервы.')}
     </fieldset>
     ${id&&!frozen?pick('Этап','stage',['planned','preparing','ready','cancelled'],p.stage):''}
     ${memo(p?.notes)}
@@ -629,12 +651,16 @@ $('contents').addEventListener('input',ev=>{
 function heatForm(p,finish){
   const now=site()
   if(!finish&&(shortage(p)||!p.required_tmo))throw Error('Для запуска необходимо назначить все требуемые ТМО.')
+  // Keep the handoff time if a shift has explicitly set a non-standard duration.
+  const release=site(p.planned_release)
+  const keepEnd=release>now&&release!==after72(site(p.planned_start))
   const footer=finish?'Активные ТМО будут освобождены, оставшиеся резервы отменены.':'Резервы этой заливки перейдут в работу. Отметьте фактическое время. Это запись в журнале, без управления оборудованием.'
   show((finish?'Завершить':'Начать')+' прогрев',form(finish?'finish':'start',p.id,`
     <div><h3>${e(title(p))}</h3><p>ТМО ${e(assigned(p))} · ${e(ref('brigades',p.brigade))}</p></div>
     ${finish?pair('Фактическое окончание','heating_ended_at',now):pair('Фактическое начало','heating_started_at',now)+
-       pair('Плановое окончание','planned_release',after72(now))+btn('plus72','Окончание через 72 ч','','quiet')}
+       pair('Плановое окончание','planned_release',keepEnd?release:after72(now))+btn('plus72','Окончание через 72 ч','','quiet')}
     <p class="muted">${footer}</p>`,finish?'Завершить прогрев':'Подтвердить начало','','heat'))
+  if(!finish)$('contents').querySelector('form').dataset.auto=String(!keepEnd)
 }
 async function allocationForm(p,old=null){
   // Re-read before offering a choice. The server verifies again when the operator confirms.
@@ -645,8 +671,13 @@ async function allocationForm(p,old=null){
     await load()
     throw Error('Назначения уже изменены. Проверьте обновлённую карточку.')
   }
-  const choices=freeUnits(fresh,units,allocations).map(t=>[t.id,'ТМО № '+t.code])
-  const interval=`<div><b>Заливка № ${e(fresh.pour_no)} · весь период</b><p>${fmt(startOf(fresh),true)} — ${fmt(fresh.planned_release,true)}</p></div>`
+  const now=Date.now(), start=startOf(fresh)
+  const choices=freeUnits(fresh,units,allocations,now).map(t=>{
+    const previous=allocations.filter(a=>a.transformer_id===t.id&&live(a)&&ms(a.reserved_to)>now&&ms(a.reserved_to)<=start)
+      .sort((a,b)=>ms(b.reserved_to)-ms(a.reserved_to))[0]
+    return [t.id,'ТМО № '+t.code+(previous?' · по плану свободен с '+fmt(previous.reserved_to):'')]
+  })
+  const interval=`<div><b>Заливка № ${e(fresh.pour_no)} · прогрев</b><p>${fmt(start,true)} — ${fmt(fresh.planned_release,true)}</p></div>`
   if(old){
     const removed=units.find(t=>t.id===old.transformer_id)
     show('Вывести ТМО № '+removed.code,form('withdraw',old.id,interval+
@@ -659,11 +690,11 @@ async function allocationForm(p,old=null){
     return
   }
   if(!choices.length){
-    show('Нет свободных ТМО',interval+note('На весь период нет свободных трансформаторов. Проверьте занятость в сводке.'))
+    show('Нет свободных ТМО',interval+note('На эти часы прогрева нет свободных ТМО. Проверьте занятость в сводке.'))
     return
   }
   show(fresh.stage==='paused'?'Назначить замену':'Назначить ТМО',form('allocate',fresh.id,
-    interval+pick('Свободные ТМО','transformer_id',[['','Выберите ТМО'],...choices],'','required')+
+    interval+pick('Доступны на время прогрева','transformer_id',[['','Выберите ТМО'],...choices],'','required')+
     note(running(fresh)?'ТМО сразу перейдёт в работу. Время фактического подключения запишется отдельно.':'При начале прогрева все зарезервированные ТМО перейдут в работу.'),
     running(fresh)?'Назначить ТМО':'Зарезервировать'))
 }
@@ -671,7 +702,7 @@ function undoStartForm(p){
   const end=p.pre_start_release&&ms(p.pre_start_release)>Math.max(ms(p.planned_start),ms(p.planned_pour))?p.pre_start_release:p.planned_release
   show('Отменить старт',form('undo-start',p.id,`<div><h3>${e(title(p))}</h3>
     <p class="spaced">Вернуть заливку в план и убрать отметку о фактическом старте?</p>
-    <p class="spaced">ТМО ${e(assigned(p))} вернутся в резерв. Срок резерва — с ${fmt(p.planned_pour,true)} до ${fmt(end,true)}.</p>
+    <p class="spaced">ТМО ${e(assigned(p))} вернутся в резерв. Срок резерва — с ${fmt(p.planned_start,true)} до ${fmt(end,true)}.</p>
     <p class="muted spaced">Уже выведенные ТМО останутся в истории. Операция будет записана в журнал.</p></div>`,
     'Вернуть в план','','heat'))
 }
@@ -868,7 +899,7 @@ function removeForm(table,id){
     `<input type="hidden" name="table" value="${table}"><p>Удалить ${e(caption)}?</p>${note(warning)}<p class="muted">Сведения останутся в журнале операций.</p>`,
     'Удалить','','danger'))
 }
-async function click(a,id){
+async function click(a,id,assignment){
   if(!allowed(a,id))throw Error('Недостаточно прав')
   if(a.startsWith('delete-')) return removeForm(a.slice(7),id)
   const p=get('pours',id)
@@ -883,7 +914,7 @@ async function click(a,id){
       week=Math.floor((ms(iso(day(startOf(p))+'T00:00'))-ms(iso(day()+'T00:00')))/(7*86400000))
       focusId='schedule';return render()
     case 'reset-filters':filters=defaultFilters();extraFilters=false;return render()
-    case 'preview':return previewPour(p)
+    case 'preview':return previewPour(p,assignment?get('allocations',assignment):null)
     case 'open':
       if($('modal').open)close()
       if(!displayPours([p],filters).length)filters=defaultFilters()
@@ -946,7 +977,7 @@ document.addEventListener('click',ev=>{
   })
   if(act){
     if(['prev','today','next'].includes(act))focusId=b.closest('section')?.id||''
-    run(()=>click(act,id))
+    run(()=>click(act,id,b.dataset.assignment))
   }
 })
 function timestamp(f,key,optional=false){
@@ -1071,7 +1102,7 @@ async function submit(f){
     case 'allocate':{
       const assigned=await write('allocations','',{pour_id:id,transformer_id:d.transformer_id})
       focusId='pour-'+id
-      return changed(assigned.state==='active'?'ТМО в работе':'ТМО зарезервирован на весь период')
+      return changed(assigned.state==='active'?'ТМО в работе':'ТМО зарезервирован на время прогрева')
     }
     case 'withdraw':{
       const item=get('allocations',id)

@@ -1,4 +1,4 @@
-import {site,iso,after72,byDay,day,alias,historyRows,freeUnits,fleetStatus,displayPours,pourDay,startOf} from '../planner.js'
+import {site,iso,after72,byDay,day,alias,historyRows,freeUnits,fleetStatus,displayPours,pourDay,startOf,unitSlice,pourSlice} from '../planner.js'
 import assert from 'node:assert/strict'
 assert.equal(day('2026-12-13T19:00:00Z'),'2026-12-14')
 assert.equal(site('2026-12-15T18:47:00Z'),'2026-12-15T23:47')
@@ -76,4 +76,23 @@ assert.equal(atStart.nextChange,Date.parse(iso('2026-12-19T19:00')))
 assert.equal(fleetStatus(fleet,reservations,Date.parse(iso('2026-12-20T00:00'))).reserved,0)
 assert.equal(fleetStatus(fleet,[],now).nextStart,null)
 assert.equal(fleetStatus(fleet,[],now).free,6)
+const evening={...plan,planned_pour:iso('2026-12-26T10:00'),planned_start:iso('2026-12-26T18:00'),planned_release:iso('2026-12-29T14:00')}
+assert.equal(startOf(evening),Date.parse(evening.planned_start))
+assert.deepEqual(pourSlice(evening,'2026-12-26'),{from:1080,to:1440,state:'booked',overdue:false})
+assert.deepEqual(pourSlice(evening,'2026-12-27'),{from:0,to:1440,state:'booked',overdue:false})
+assert.deepEqual(pourSlice(evening,'2026-12-29'),{from:0,to:840,state:'booked',overdue:false})
+assert.equal(pourSlice({...evening,planned_release:iso('2026-12-29T00:00')},'2026-12-29'),null)
+assert.equal(pourSlice({...evening,planned_start:iso('2026-12-27T00:01')},'2026-12-26'),null)
+const actual={...evening,stage:'finished',heating_started_at:iso('2026-12-26T18:17'),heating_ended_at:iso('2026-12-26T23:59')}
+assert.deepEqual(pourSlice(actual,'2026-12-26'),{from:1097,to:1439,state:'past',overdue:false})
+const earlier=reserve('2','23T18:00','26T14:00','active')
+const replacement={...earlier,started_at:iso('2026-12-26T11:30')}
+assert.deepEqual(unitSlice(replacement,'2026-12-26',now),{from:690,to:840,overdue:false})
+assert.equal(unitSlice(replacement,'2026-12-25',now),null)
+assert.deepEqual(unitSlice({...replacement,state:'released',released_at:iso('2026-12-26T12:00')},'2026-12-26'),{from:690,to:720,overdue:false})
+assert.equal(unitSlice({...earlier,state:'cancelled'},'2026-12-26'),null)
+const sameDay=[earlier,reserve('4','26T10:00','26T18:00'),reserve('7','26T13:00','26T18:01'),
+ reserve('8','29T14:00','30T00:00'),reserve('9','29T13:59','30T00:00')]
+assert.deepEqual(freeUnits(evening,units,sameDay,now).map(t=>t.code),['2','4','8','10'])
+assert.equal(freeUnits(evening,units,sameDay,Date.parse(iso('2026-12-26T14:01'))).some(t=>t.code==='2'),false)
 console.log(process.env.TZ||'default timezone','OK')

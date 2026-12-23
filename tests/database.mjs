@@ -25,7 +25,7 @@ const result=async()=>{
  const withdraw=(code,replacement=null,status='available')=>"select public.withdraw_transformer("+active(code)+",'Проверка','"+status+"',"+(replacement?unit(replacement):"null")+")"
  const start="update pours set stage='heating',heating_started_at=now()-interval '5 minutes',planned_release=now()+interval '72 hours'"+f
  const undo="update pours set stage='planned',heating_started_at=null"+f
- const expectJoined=async()=>assert.equal(await get("select count(*) from allocations a join pours p on p.id=a.pour_id where a.state in ('reserved','active') and (a.reserved_from<>least(p.planned_pour,p.heating_started_at) or a.reserved_to<>p.planned_release or not a.follow_plan)"),0)
+ const expectJoined=async()=>assert.equal(await get("select count(*) from allocations a join pours p on p.id=a.pour_id where a.state in ('reserved','active') and (a.reserved_from<>coalesce(p.heating_started_at,p.planned_start) or a.reserved_to<>p.planned_release or not a.follow_plan)"),0)
  assert.equal(await count("shift_tasks where auto_cold_ends"),1)
  assert.equal(await count("allocations where state='active'"),0)
  await exec("update shift_tasks set done=true where auto_cold_ends;update pours set cold_ends=38, planned_pour=planned_pour-interval '2 hours'")
@@ -94,7 +94,7 @@ const result=async()=>{
  await assert.rejects(confirm(t2.token),/истекло/)
  for(let n of ['pours','shift_tasks','allocations','shift_log','operation_log'])assert.equal(await count(n),0)
  for(let n of ['transformers','brigades','sections','planner_members'])assert.ok(await count(n)>0)
- console.log('OK: assignments, full period, launch guard, pause, recovery, failed and successful replacements, undo, auto tasks, protected reset')
+ console.log('OK: assignments, heating period, launch guard, pause, recovery, failed and successful replacements, undo, auto tasks, protected reset')
 }
 try{await result()}catch(e){console.error(e.message,e.detail,e.where,e.stack?.slice(0,800));process.exitCode=1}finally{await db.close()}
 
@@ -129,7 +129,7 @@ try {
  assert.deepEqual(row.started_at,connection)
  assert.equal(row.full_period,true)
  await legacy.exec("update pours set stage='planned',heating_started_at=null")
- const restored=(await legacy.query("select stage,planned_release,reserved_from=planned_pour as full_period from pours p join allocations a on a.pour_id=p.id where state='reserved'")).rows[0]
+ const restored=(await legacy.query("select stage,planned_release,reserved_from=planned_start as full_period from pours p join allocations a on a.pour_id=p.id where state='reserved'")).rows[0]
  assert.deepEqual(restored,{stage:'planned',planned_release:original,full_period:true})
  assert.equal((await legacy.query("select count(*) from allocations where state='released'")).rows[0].count,1)
  console.log('OK: legacy early start, replacement history and plan recovery')

@@ -1,12 +1,12 @@
 // Isolated in-memory PostgreSQL. No API connection or persistent data.
 import {PGlite} from '@electric-sql/pglite'
 import {btree_gist} from '@electric-sql/pglite/contrib/btree_gist'
-import {readFileSync as file} from 'node:fs'
+import {readFileSync as file,readdirSync} from 'node:fs'
 const dir = new URL('.',import.meta.url)
 export const adminID='00000000-0000-4000-8000-000000000001'
 export const asAdmin=`set role authenticated; set request.jwt.claim.sub='${adminID}';`
 const read = p => file(new URL(p,dir),'utf8')
-export async function makeDb(migrated=true,before03=null){
+export async function makeDb(migrated=true,before03=null,beforeHeating=null){
  const db=new PGlite({extensions:{btree_gist}})
  await db.exec(`
  create role anon;
@@ -32,6 +32,12 @@ export async function makeDb(migrated=true,before03=null){
  if(migrated) await db.exec(read('../supabase/migrations/20261213162453_planner_operations.sql'))
  if(before03) await before03(db)
  if(migrated) await db.exec(read('../supabase/migrations/20261213183033_planner_workflows.sql'))
- if(migrated) await db.exec(read('../supabase/migrations/20261213205221_optional_concrete_volume.sql'))
+ if(migrated){
+  const path='../supabase/migrations/'
+  for(const name of readdirSync(new URL(path,dir)).filter(n=>n.endsWith('.sql')&&n>'20261213183033_planner_workflows.sql').sort()){
+   if(beforeHeating&&name.endsWith('_reserve_tmo_for_heating.sql'))await beforeHeating(db)
+   await db.exec(read(path+name))
+  }
+ }
  return db
 }

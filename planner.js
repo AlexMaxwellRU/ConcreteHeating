@@ -16,21 +16,24 @@ export const fmt = (v, full=false) => {
 export const textSort = (a,b) => String(a).localeCompare(String(b),'ru',{numeric:true})
 export const live = a => a.state==='reserved' || a.state==='active'
 export const openPour = p => !['finished','cancelled'].includes(p.stage)
-export const byDay = (a,date,now=Date.now()) => {
+// Clip [start, end) at the site's midnight boundaries. Offsets are minutes from 00:00.
+function daySlice(start,end,date,ongoing,now){
   const edge = midnight(date)
-  if (a.state==='cancelled') return false
-  let start=ms(a.reserved_from), stop=ms(a.reserved_to)
-  if (a.state==='released') {
-    if (!a.started_at || !a.released_at) return false
-    start=ms(a.started_at)
-    stop=ms(a.released_at)
-  } else if (a.state==='active') {
-    if (a.started_at) start=Math.min(start,ms(a.started_at))
-    // Overdue equipment remains occupied through today, without coloring every future day.
-    stop=Math.max(stop,now+1)
-  }
-  return start < edge + DAY && stop > edge && start < stop
+  const overdue=ongoing&&end<=now
+  const left=Math.max(edge,start), right=Math.min(edge+DAY,overdue?now+1:end)
+  if(!(left<right))return null
+  return {from:Math.floor((left-edge)/60000),to:Math.ceil((right-edge)/60000),overdue:overdue&&right<edge+DAY}
 }
+export function unitSlice(a,date,now=Date.now()){
+  if(a.state==='cancelled')return null
+  if(a.state==='released'){
+    if(!a.started_at||!a.released_at)return null
+    return daySlice(ms(a.started_at),ms(a.released_at),date,false,now)
+  }
+  const active=a.state==='active'
+  return daySlice(ms(active&&a.started_at||a.reserved_from),ms(a.reserved_to),date,active,now)
+}
+export const byDay=(a,date,now)=>!!unitSlice(a,date,now)
 export const labels={
   available:'В эксплуатации',repair:'Ремонт',offsite:'Другой объект',retired:'Выведен',
   owned:'Собственный',rented:'Аренда',pylon:'Пилоны',column:'Колонны',slab:'Плита',wall:'Стена',
@@ -130,7 +133,7 @@ export function recoveryCode(value){
 export const planned=p=>['planned','preparing','ready'].includes(p.stage)
 export const running=p=>p.stage==='heating'||p.stage==='paused'
 export const isCurrent=p=>planned(p)||p.stage==='heating'
-export const startOf=p=>Math.min(ms(p.planned_pour),p.heating_started_at?ms(p.heating_started_at):Infinity)
+export const startOf=p=>ms(p.heating_started_at||p.planned_start||p.planned_pour)
 // Current states partition the fleet. A future reservation may also belong to a unit in use now.
 export function fleetStatus(transformers,allocations,now=Date.now()){
   const units=transformers.filter(t=>t.status!=='retired')
@@ -165,6 +168,7 @@ export function fleetStatus(transformers,allocations,now=Date.now()){
 }
 export function freeUnits(p,units,allocations,now=Date.now()){
   const begin=startOf(p), end=ms(p.planned_release)
+  if(!(begin<end))return []
   const blocked=new Set(allocations.filter(a=>live(a)&&(
     a.pour_id===p.id ||
     (ms(a.reserved_from)<end && begin<ms(a.reserved_to)) ||
@@ -191,12 +195,13 @@ export function displayPours(items,filters){
     }
   })
 }
-export function pourDay(p,date,now=Date.now()){
-  const d=midnight(date), end=ms(p.heating_ended_at||p.planned_release)
-  const through=running(p)?Math.max(end,now+1):end
-  if(startOf(p)>=d+DAY||through<=d) return ''
-  return ({cancelled:'out',finished:'past',heating:'hot',paused:'pause'})[p.stage]||'booked'
+export function pourSlice(p,date,now=Date.now()){
+  const span=daySlice(startOf(p),ms(p.heating_ended_at||p.planned_release),date,running(p),now)
+  if(!span)return null
+  const state=({cancelled:'out',finished:'past',heating:'hot',paused:'pause'})[p.stage]||'booked'
+  return {...span,state}
 }
+export const pourDay=(p,date,now)=>pourSlice(p,date,now)?.state||''
 
 export const roleNames={admin:'Администратор',foreman:'Бригадир',senior:'Старший смены',observer:'Наблюдающий',director:'Директор'}
 export function canAct(role,action,id=''){
